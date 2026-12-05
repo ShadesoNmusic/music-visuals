@@ -392,7 +392,7 @@ vec3 petalsM(vec2 uv, float zoom, float rot, float NP, float mode){
   col += vec3(.45,.85,1.) * .40*stk*(1.-cov) * (.4 + .6*gBK);                /* cyan/white streaks in the gaps */
   return col;
 }
-#define KWN .66
+#define KWN .50
 #define KSO 2.40
 #define NPO 26.
 #define NDN .38
@@ -430,7 +430,7 @@ vec3 petalsN(vec2 uv, float zoom, float rot, float NP, float mode){
       float sd2 = min(w2 - abs(x), y2*.30);
       float sd = min(sd1, -sd2);                             /* = -max(d1,-d2) in outside-positive terms */
       float e = clamp(sd/max(w1*.6, 1e-3), 0., 1.);
-      float c = smoothstep(-fwp*6.0, fwp*12.0, sd);           /* v2p: blur ~2x v2o */
+      float c = smoothstep(-fwp*6.5, fwp*8.0, sd);   /* v2q: fuller petal bodies (soft rim, saturated interior) */           /* v2p: blur ~2x v2o */
       if (sd > sdB) { sdS = sdB; sdB = sd; } else if (sd > sdS) sdS = sd;
       if (c > cov*.5 && sd > -.3) { float qq = .85*yc + .55*(1.-e); if (c >= cov) { q = qq; bri = .72 + .5*h3v; } cov = max(cov, c); }
       float dp = length(vec2(x*2.0/sc, (y-.15)*1.9));
@@ -442,7 +442,7 @@ vec3 petalsN(vec2 uv, float zoom, float rot, float NP, float mode){
   vec3 pc, blue;
   if (mode < .5){
     vec3 B[6] = vec3[6](vec3(1.,1.,.95), vec3(1.,.93,.50), vec3(1.,.74,.04), vec3(1.,.42,0.), vec3(.86,.05,0.), vec3(.34,0.,0.));   /* v2o: fully saturated */
-    float E[6] = float[6](0., .36, .47, .58, .76, .93);
+    float E[6] = float[6](0., .26, .40, .55, .76, .93);
     pc = B[0];
     for (int i=1;i<6;i++) pc = mix(pc, B[i], smoothstep(E[i]-.06, E[i]+.06, q));
     pc *= PCL*bri;
@@ -458,7 +458,7 @@ vec3 petalsN(vec2 uv, float zoom, float rot, float NP, float mode){
   }
   blue *= 1. - .45*dk;                                       /* deep darks hugging each petal */
   vec3 col = mix(blue, pc, clamp(cov,0.,1.));
-  col += vec3(1.,.98,.90) * 1.05*min(glow,1.3)*(.10+.90*cov) * mix(1., .25 + .75*smoothstep(.10, .34, r), gIK);   /* v2p: bigger white hot tips */
+  col += vec3(1.,.98,.90) * .85*min(glow,1.3)*(.10+.90*cov) * mix(1., .25 + .75*smoothstep(.10, .34, r), gIK);   /* v2p: bigger white hot tips */
   col += vec3(.10,.80,1.) * .30*min(fr,1.)*(1.-.8*cov) + vec3(1.,.08,.02)*.22*min(frR,1.)*(1.-.8*cov);   /* thin edge-only fringe */   /* light chromatic smear: cyan one side, red the other */
   float sep = exp(-pow((sdB - sdS)/(fwp*3.2), 2.)) * smoothstep(-fwp*4., fwp, sdS);   /* thin dark streak where neighbours overlap */
   col = mix(col, vec3(.03,.05,.22), .22*sep);   /* v2p: no hard outline strokes */
@@ -467,7 +467,7 @@ vec3 petalsN(vec2 uv, float zoom, float rot, float NP, float mode){
   return col;
 }
 vec3 petalsSN(vec2 uv, float zoom, float rot, float NP){      /* v2q: isotropic (round) softness, no radial smear */
-  const float RB = .0042;
+  const float RB = .0022;
   gCVa = 0.;
   vec3 c0 = petalsN(uv + RB*vec2(1.,0.), zoom, rot, NP, 0.);
   vec3 c1 = petalsN(uv + RB*vec2(-.5,.866), zoom, rot, NP, 0.);
@@ -729,7 +729,7 @@ void main(){
         float wEarly0 = smoothstep(.040 + .034*ringA, .072 + .030*ringA, zr);   /* petals pushed out to ~2x core radius+ */   /* dark gap before the petals */   /* clear dark-navy zone round the core */
         float wgt = 0.;
         float dkr = smoothstep(.70, 1.0, sSweep.y);   /* v2o: darkening starts earlier (f380 ~17% blue) */                 /* f380 -> f390 darkening ... */
-        gBK = 1. + .16*(1. - smoothstep(.25,.55,sSweep.y)) + .02*(1. - smoothstep(.25,.55,sSweep.y)) - .03*smoothstep(.45,.7,sSweep.y) - .11*dkr; gIK = .20*dkr;   /* v2p: navy floor darkens earlier -> blue ~25/17/9 */   /* v2n: lifted navy floor */
+        gBK = 1. + .16*(1. - smoothstep(.25,.55,sSweep.y)) + .02*(1. - smoothstep(.25,.55,sSweep.y)) - .03*smoothstep(.45,.7,sSweep.y) - .04*dkr; gIK = .20*dkr;   /* v2p: navy floor darkens earlier -> blue ~25/17/9 */   /* v2n: lifted navy floor */
         vec3 m = petalsSN(uv, .92*sSweep.y + .4, .35*sSweep.y, NPO);
         float wEarly = smoothstep(.040 + .034*ringA, .072 + .030*ringA, zr + .05*ringA*(dot(m, vec3(.3,.5,.2)) - .30));   /* v2p: petal silhouettes poke into the dark zone -> irregular */
         wgt = mix(wEarly, wLate, tw);
@@ -752,7 +752,7 @@ void main(){
         vec3 late = mix(hl, m, wLate);
         col = mix(early, late, tw);
         { float yy = sSweep.y;        /* v2p: luma shaping through the sweep (f370 .33 .. f416 1.87) */
-          float lg = yy < .67 ? mix(-.10, -.05, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(-.05, .08, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(.08, .02, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(.02, -.03, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(-.03, -.11, smoothstep(1.53,1.8,yy)) : -.11*(1. - smoothstep(1.83,1.97,yy));
+          float lg = yy < .67 ? mix(-.13, -.10, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(-.10, -.03, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(-.03, -.04, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(-.04, -.08, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(-.08, -.15, smoothstep(1.53,1.8,yy)) : -.15*(1. - smoothstep(1.83,1.97,yy));
           col *= 1. + lg*(1.-tw); }
         col *= 1. + DIPB*exp(-pow((sSweep.y - 1.97)/.075, 2.)) + .58*exp(-pow((sSweep.y - 2.083)/.033, 2.)) + .22*exp(-pow((sSweep.y - 1.48)/.15, 2.)) - .03*exp(-pow((sSweep.y - 1.83)/.07, 2.)) + .14*exp(-pow((sSweep.y - 2.0)/.035, 2.));   /* v2p: trim f413-416 */   /* v2o: lift f422-f423 */   /* v2n: shallower f417-f421 dip */
         vec4 bc = buildCore(r);

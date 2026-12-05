@@ -10,7 +10,7 @@ rep("  return col;\n}\nvec3 petalsSN(","  gCVa += clamp(cov,0.,1.);\n  return co
 # 2 isotropic blur: 3 equal taps on a small round triangle (screen space), no radial/zoom smear
 a=s.index("vec3 petalsSN("); b=s.index("vec3 petalsSM(")
 s=s[:a]+'''vec3 petalsSN(vec2 uv, float zoom, float rot, float NP){      /* v2q: isotropic (round) softness, no radial smear */
-  const float RB = .0042;
+  const float RB = .0022;
   gCVa = 0.;
   vec3 c0 = petalsN(uv + RB*vec2(1.,0.), zoom, rot, NP, 0.);
   vec3 c1 = petalsN(uv + RB*vec2(-.5,.866), zoom, rot, NP, 0.);
@@ -39,14 +39,16 @@ s=s[:a]+'''vec4 buildRing(float r){                 /* v2q: thin cyan/white inne
   return vec4(c, a);
 }
 '''+s[b:]
-rep("- .03*smoothstep(.45,.7,sSweep.y) - .15*dkr;","+ .02*(1. - smoothstep(.25,.55,sSweep.y)) - .03*smoothstep(.45,.7,sSweep.y) - .11*dkr;")
+rep("- .03*smoothstep(.45,.7,sSweep.y) - .15*dkr;","+ .02*(1. - smoothstep(.25,.55,sSweep.y)) - .03*smoothstep(.45,.7,sSweep.y) - .04*dkr;")
+rep("float c = smoothstep(-fwp*6.0, fwp*12.0, sd);","float c = smoothstep(-fwp*6.5, fwp*8.0, sd);   /* v2q: fuller petal bodies (soft rim, saturated interior) */")
+rep("#define KWN .66","#define KWN .50")
 # 4 lift f420
 rep("mix(-.07, -.02, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(-.02, .13, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(.13, .06, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(.06, .03, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(.03, -.07, smoothstep(1.53,1.8,yy)) : -.07*(1. - smoothstep(1.83,1.97,yy));",
- "mix(-.10, -.05, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(-.05, .08, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(.08, .02, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(.02, -.03, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(-.03, -.11, smoothstep(1.53,1.8,yy)) : -.11*(1. - smoothstep(1.83,1.97,yy));")
+ "mix(-.13, -.10, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(-.10, -.03, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(-.03, -.04, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(-.04, -.08, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(-.08, -.15, smoothstep(1.53,1.8,yy)) : -.15*(1. - smoothstep(1.83,1.97,yy));")
 rep("- .03*exp(-pow((sSweep.y - 1.83)/.07, 2.));","- .03*exp(-pow((sSweep.y - 1.83)/.07, 2.)) + .14*exp(-pow((sSweep.y - 2.0)/.035, 2.));")
 # petal ramp: white/yellow tip -> orange -> deep red; less white wash
 rep("vec3 B[6] = vec3[6](vec3(1.,1.,.95), vec3(1.,.97,.82), vec3(1.,.82,.05)","vec3 B[6] = vec3[6](vec3(1.,1.,.95), vec3(1.,.93,.50), vec3(1.,.74,.04)")
-rep("float E[6] = float[6](0., .38, .50, .58, .74, .92);","float E[6] = float[6](0., .36, .47, .58, .76, .93);")
-rep("* 1.0*min(glow,1.3)","* 1.05*min(glow,1.3)")
+rep("float E[6] = float[6](0., .38, .50, .58, .74, .92);","float E[6] = float[6](0., .26, .40, .55, .76, .93);")
+rep("* 1.0*min(glow,1.3)","* .85*min(glow,1.3)")
 rep("glow += exp(-dp*dp*16.)","glow += exp(-dp*dp*20.)")
 open(p,'w').write(s); print('ok')
