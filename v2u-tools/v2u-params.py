@@ -1,0 +1,15 @@
+SIG=5.0      # gaussian sigma in px at 1080-wide output scale
+CHR=2.0
+C1=4.
+SATB=2.2
+BLU=1.8
+LFA=.45
+LFC=1.82
+LFW=.10
+C0=3.
+E='0., .09, .26, .44, .72, .92'
+HD=1.0
+HDW=.30
+FRC=.12
+QR=.70
+QW=.30
