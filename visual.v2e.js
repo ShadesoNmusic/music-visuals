@@ -1,0 +1,276 @@
+// visual.v2e.js — state-driven version of v2d (10101). Look = named states, each with its own intensity (0..1) and local time:
+//   idle (mandala disc), mid (full mandala + beat kick halos), sweep (slow monotonic palette sweep), swell (halo white band
+//   swells), strobe (per-frame palette steps, white radius jitters), dark (mandala disc whose palette cycles, field fading to
+//   starfield), restart (softer blended sweep), flash (flat white/black/white).
+// A driver(t) maps time -> {state: [intensity, localTime], beat: [k, ageFrames]}. DEFAULT_DRIVER is the 10 s loop retimed to
+// punch3.mp4 (kick f431 <-> 4.3 s). Swap it with window.__drive(fn) / setDriver(fn) (e.g. audio later). __setTime(t), __frame(n).
+export const BPM = 120, FPS = 60, T0 = 1.0;
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform vec2 res; uniform float t; uniform float fr; out vec4 o;
+uniform vec2 sIdle, sMid, sSweep, sSwell, sStrobe, sDark, sRestart, sFlash, uBeat; // (intensity, local time); uBeat=(k, age frames)
+float gPal = 0.; float gDiscSat = 0.;   // global palette offset (dark state cycles the disc palette)
+#define TAU 6.2831853
+// cyclic fire/ice palette (period 1): black blue cyan white yellow orange red darkred black
+vec3 cyc(float x){
+  x = fract(x);
+  vec3 c[9] = vec3[9](vec3(0.),vec3(0.,.1,1.),vec3(0.,.9,1.),vec3(1.),vec3(1.,.95,0.),vec3(1.,.5,0.),vec3(1.,0.,0.),vec3(.45,0.,0.),vec3(0.));
+  float s[9] = float[9](0.,.14,.28,.40,.52,.64,.76,.90,1.);
+  for(int i=0;i<8;i++){ if(x<=s[i+1]){ return mix(c[i],c[i+1],(x-s[i])/(s[i+1]-s[i])); } }
+  return vec3(0.);
+}
+vec3 cycH(float x){ // halo-only palette: thinner blue ring, ~1.3x wider white band
+  x = fract(x);
+  vec3 c[10] = vec3[10](vec3(0.),vec3(0.,.1,1.),vec3(0.,.85,1.),vec3(1.),vec3(1.),vec3(1.,.95,0.),vec3(1.,.5,0.),vec3(1.,0.,0.),vec3(.45,0.,0.),vec3(0.));
+  float s[10] = float[10](0.,.14,.27,.34,.47,.56,.66,.78,.90,1.); // v2b-width blue ring, wide white kept
+  for(int i=0;i<9;i++){ if(x<=s[i+1]){ return mix(c[i],c[i+1],(x-s[i])/(s[i+1]-s[i])); } }
+  return vec3(0.);
+}
+float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+// beat-dependent palette offset & petal count (palette swap per beat)
+float boff(float k){ int i=int(mod(k,4.)); return gPal + (i==0?0.:i==1?.43:i==2?.66:.21); }
+vec3 mandala(vec2 uv, float tt, float k, float age, float zoomJ, float idle){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float N = idle>.5 ? 20. : (int(mod(k,2.))==0) ? 24. : 20.;
+  float K = N/TAU;
+  float L = (log(r) - log(zoomJ))*K - tt*0.9;    // ring coordinate (conformal), petals stream outward
+  // two interleaved petal layers (second offset half a ring + half a petal) -> overlapping petals, no gaps
+  float g = 9.;
+  for (int layer=0; layer<2; layer++){
+    float Ll = L + .5*float(layer);
+    float ring = floor(Ll);
+    float rot = tt*0.35*(mod(k,2.)<1.?1.:-1.)*(mod(ring,2.)<1.?1.:-.6); // alternate rings counter-rotate
+    float A = (a + rot)/TAU*N + .5*float(layer);
+    float fl = fract(Ll), fa = fract(A) - .5;     // fl: 0 inner base -> 1 outer tip
+    float w = .62*pow(max(1.-fl,0.), .6) + .02;    // curved sides narrowing to a pointed tip
+    float d = abs(fa)/w;
+    float gl = max(d, fl*.95 + d*.2);              // nested arch contours
+    if (gl < g) g = gl;                            // nearest-petal wins where they overlap
+  }
+  float ph = fract(tt*1.9);
+  float sat = idle>.5 ? smoothstep(.26,.36,r) : smoothstep(.06,.30,r); // idle r is in disc units (uv*2.1), rim ~.41 // saturated only on outer rings / rim
+  vec3 bc = cyc(.155 + boff(k)), rc = cyc(.74 + boff(k)), yc = cyc(.58 + boff(k)), cc = cyc(.27 + boff(k));
+  if (idle>.5){ rc = vec3(.6,.03,.1); yc = vec3(.95,.7,.15); bc = vec3(.15,.08,.6); cc = bc; }
+  float centreLift = 1.-smoothstep(.0,.30,r);       // interior gets lighter toward the centre
+  vec3 lite = mix(vec3(.62,.50,.62), vec3(.70,.60,.70), centreLift);   // measured: ref interior luma ~92, sd ~50
+  vec3 dark = mix(vec3(.16,.10,.16), vec3(.24,.18,.24), centreLift);   // low-contrast mauve
+  float st = fract(g*(idle>.5?3.:6.) - ph);
+  vec3 col = st < .5 ? lite : dark;               // pale nested stripes inside each petal
+  // saturated rings: nested arch bands step hard through the full fire/ice palette (like punch3_300)
+  float gb = floor(g*7. - ph*7.)/7.;
+  vec3 edge = cyc(gb*.85 + boff(k) + .30);
+  if (idle>.5) edge = mix(edge, vec3(.35,.05,.25), .35);     // idle rim: darker purple / maroon
+  vec3 paleEdge = col;
+  col = mix(paleEdge, edge, sat);
+  // soft mauve core
+  float cr = .028*zoomJ;
+  col = mix(col, mix(vec3(.58,.48,.60), vec3(.44,.35,.46), r/cr), 1.-smoothstep(cr*.8, cr, r));
+  return col;
+}
+vec3 mandalaMid(vec2 uv, float tt, float k, float age, float zoomJ, float idle){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float N = idle>.5 ? 24. : (int(mod(k,2.))==0) ? 20. : 16.;
+  float K = N/TAU;
+  float L = log(r) - log(zoomJ) - tt*0.9;      // continuous inward zoom + beat scale jump (faster than v2c: never reads frozen)
+  float A = a + tt*0.6*(mod(k,2.)<1.?1.:-1.);   // rotation flips direction per beat
+  float u = L*K + A*N/TAU, v = L*K - A*N/TAU;    // crossing log spirals (conformal lattice)
+  vec2 f = fract(vec2(u,v));
+  // curved chevrons: nested V petals whose arms bow like circle arcs (pointed petal tips outward)
+  float mn = min(f.x,f.y), mx = max(f.x,f.y);
+  float d = mx - .30*mn*mn;                      // arms bow inward -> pointed, curved petal tips
+  float ph = fract(tt*1.9);
+  vec3 bc = cyc(.155 + boff(k));                  // deep blue (palette-swapped per beat)
+  vec3 cc = cyc(.27 + boff(k)), rc = cyc(.74 + boff(k)), yc = cyc(.58 + boff(k));
+  vec3 lite = idle>.5 ? vec3(.80,.74,.88) : vec3(1.);
+  vec3 dark = idle>.5 ? vec3(.16,.04,.16) : vec3(.06,.02,.14);
+  float outer = smoothstep(.05,.45,r);            // further out: thicker warm edges, like the refs
+  float e1 = mix(.58,.40,outer), e2 = e1+.12, e3 = e2+.08, e4 = e3+mix(.05,.12,outer);
+  float st = fract(d*7. - ph);                    // nested stripes, marching every frame
+  vec3 col;
+  if (d < e1) col = st < .5 ? lite : dark;
+  else if (d < e1+.05) col = cc;
+  else if (d < e2) col = bc;
+  else if (d < e3) col = vec3(0.);
+  else if (d < e4) col = rc;
+  else if (d < e4+.07) col = yc;
+  else col = st < .5 ? lite : cc;
+  float sat = idle>.5 ? mix(smoothstep(.16,.36,r), smoothstep(.06,.22,r), gDiscSat) : smoothstep(.03,.13,r); // idle: striping runs in over the outer ~60%, fading inward
+  float lift = 1.-smoothstep(0.,.12,r);
+  float sti = fract(d*5. - ph);
+  vec3 pale = idle>.5 ? ((sti<.45) ? vec3(.93,.89,1.) : vec3(.36,.26,.40))   // bold light lavender/white strokes on mauve
+                      : ((st<.5) ? mix(vec3(.66,.54,.66),vec3(.74,.64,.74),lift) : mix(vec3(.18,.12,.18),vec3(.26,.20,.26),lift));
+  if (idle>.5 && d < e1) col = (sti<.45) ? vec3(.95,.92,1.) : vec3(.30,.18,.34);
+  col = mix(pale, col, sat*(idle>.5 ? mix((d>e2 && d<e4+.07 ? .75 : .30), 1., gDiscSat) : 1.)); // idle: only thin edge lines carry colour   // idle: light strokes stay visible through the coloured edge striping
+  // rosette of large overlapping circles through the centre (flower-of-life arcs)
+  float NC = N*.5, rho = .30*zoomJ*(idle>.5?.55:1.);
+  float q = r/(2.*rho);
+  if (q < 1.){
+    float off = acos(q), sp = TAU/NC, best = 1e9;
+    for (int s=-1; s<=1; s+=2){
+      float th = a + float(s)*off - tt*.2;
+      float thn = floor(th/sp+.5)*sp;
+      best = min(best, abs(th-thn)*r);            // arc-length distance to nearest circle
+    }
+    float w = (.004 + .004*q)*smoothstep(.3,.5,q);
+    vec3 c1 = idle>.5 ? vec3(.10,.05,.10) : yc, c2 = idle>.5 ? vec3(.10,.05,.10) : rc*.9; // idle: faint dark arcs only
+    col = mix(col, c1, step(best, w*(idle>.5?.3:1.)));
+    col = mix(col, c2, step(best, w*.45));
+  }
+  if (idle>.5){ // ring of dark dots near the centre
+    float dn = 18., ang = fract((a + tt*.5)/TAU*dn) - .5;
+    vec2 q2 = vec2(r - .075, ang*r*TAU/dn);
+    col = mix(col, vec3(.05,.02,.06), 1.-smoothstep(.007,.010,length(q2)));
+    col = mix(col, mix(vec3(.62,.52,.64),vec3(.50,.40,.52),r/.06), (1.-smoothstep(.055,.062,r))); // pale mauve inner core
+  }
+  float cr = .028*zoomJ;  // soft mauve core
+  col = mix(col, mix(vec3(.58,.48,.60), vec3(.44,.35,.46), r/cr), 1.-smoothstep(cr*.8, cr, r));
+  return col;
+}
+vec3 mandalaSS(vec2 uv, float tt, float k, float age, float zoomJ, float idle, float sc){
+  vec2 px = vec2(1./res.y)*sc; vec3 c = vec3(0.);
+  c += mandalaMid(uv + px*vec2(-.25,-.25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2( .25,-.25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2(-.25, .25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2( .25, .25), tt,k,age,zoomJ,idle);
+  return c*.25;                                    // 4x rotated-grid supersample: crisp strokes, no aliasing grain
+}
+float hoff(float k){ int i=int(mod(k,4.)); return i==0?0.:i==1?.90:i==2?.80:.70; } // halo palette swap chosen so outer fields never land on the white plateau
+vec3 halo(vec2 uv, float R, float x0, float span, float core, float tt, float k){
+  float r = length(uv);
+  if (r < core){ // grey/purple core disc with thin rings
+    float rr = r/core;
+    vec3 g = mix(vec3(.55,.5,.6), vec3(.25,.2,.32), step(.5,fract(rr*9.+tt*3.)));
+    return mix(g, vec3(0.), step(.88,rr));
+  }
+  if (r < core*1.9){ // 3 thin rings around the grey disc: orange, white, blue, dark
+    int ri = int(floor((r-core)/(core*.9)*4.));
+    return ri==0 ? vec3(1.,.5,0.) : ri==1 ? vec3(1.) : ri==2 ? vec3(0.,.2,1.) : vec3(.02,0.,.06);
+  }
+  core *= 1.9;
+  float dd = r-core;
+  float x = x0 + 1.0*(1.-exp(-dd/(.22*R))) + span*(1.-exp(-dd/R)); // extra compressed cycle hugging the core
+  float xq = floor(x*24.+.5)/24.;                     // hard steps only for the thin rings hugging the core
+  x = mix(xq, x, smoothstep(.15*R, .3*R, dd));       // outer field: smooth gradient (no posterised contours)
+  vec3 c = cycH(x + hoff(k));
+  return c;
+}
+float bayer4(vec2 p){ ivec2 q = ivec2(mod(p,4.)); int m[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5); return (float(m[q.y*4+q.x])+.5)/16.; }
+vec3 stars(){ vec2 g = floor(gl_FragCoord.xy/2.); return vec3(step(.985, h21(g)) * (.5+.5*sin(t*6.+h21(g+3.)*40.))); }
+vec3 disc(vec2 uv, float D, float tt){ // idle-style mandala disc (supersampled) with purple rim line
+  float r = length(uv);
+  vec3 c = mandalaSS(uv*(.195/D)*2.1, tt, 4., 99., 1., 1., 2.1*(.195/D));
+  return mix(c, vec3(.35,.1,.6), smoothstep(.006,0.,abs(r-D)));
+}
+float h1(float n){ return fract(sin(n*91.7+3.1)*43758.5453); }
+void main(){
+  vec2 uv = (gl_FragCoord.xy - .5*res)/res.y;   // height units; frame is 9:16
+  float tt = t, r = length(uv);
+  vec3 col;
+  float k = uBeat.x, age = uBeat.y;
+  float core = .035;
+  if (sFlash.x > 0.){                               // FLASH: flat frames, +0 white, +1 black, +2 white
+    col = (floor(sFlash.y*60.+.5)==1.) ? vec3(0.) : vec3(.886,.941,.976); o=vec4(col,1.); return;
+  }
+  if (sIdle.x > 0.){                                // IDLE: disc on starfield
+    float D = .195 + .008*sin(tt*4.);
+    col = r < D+.008 ? disc(uv, D, tt) : stars();
+  } else if (sMid.x > 0.){                          // MID: v2c beat kicks over the moving mandala
+    float zoomJ = 1. + 1.4*exp(-age/5.);
+    float Rs[4] = float[4](.11,.145,.21,.09);
+    float sp[4] = float[4](1.10,.95,.80,1.29);
+    if (age < 4.){
+      int i = int(age);
+      col = halo(uv, Rs[i], .0, sp[i], core, tt, k);
+      float ed = mod(k,4.)!=0. ? 0. : i==1 ? .85 : i==2 ? .45 : 0.;
+      col *= 1. - ed*smoothstep(.22,.5,abs(uv.y));
+    } else {
+      float R = .145*exp(-(age-4.)/6.);
+      vec3 h = halo(uv, R, .0, 1.0, core*exp(-(age-4.)/10.), tt, k);
+      float w = smoothstep(4.,10.,age);
+      float inHalo = (1.-smoothstep(R*2.2, R*3.2, r)) * (1.-smoothstep(12.,17.,age));
+      vec3 m = mandalaSS(uv, tt, k, age, zoomJ, 0., 1.);
+      col = max(mix(m*w, h, inHalo*(1.-.6*w)), h*inHalo);
+    }
+  } else {
+    // FIELD: one radial field whose palette scrolls inward; each state adds its own phase so the sum is continuous
+    float n30s = floor(sStrobe.y*30. + .5);                      // strobe steps on 30 Hz frames ...
+    float sub  = fract(sStrobe.y*30. + .5);                      // ... plus a half-step at 60 Hz: no held/duplicated frames
+    float ph = 1.3*sSweep.y                                      // sweep: smooth monotonic ~1.3 cycles/s, no beat jumps
+             + 5.45*(n30s + .5*step(.5,sub))/30.                 // strobe: ~5.5 frames per cycle at 30 fps
+             + 5.45*floor(sDark.y*30.+.5)/30.                    // dark: palette keeps stepping (on the disc)
+             + 4.0*floor(sRestart.y*30.+.5)/30.;                  // restart: softer stepping (~4 cycles/s)
+    float R = .03, gain = 1.;
+    if (sSwell.x > 0.) R = mix(.03, .14, sSwell.x);               // swell: white band grows (0.75x v2d)
+    if (sStrobe.x > 0.){                                         // strobe: white radius jumps per frame, sometimes gone
+      float j = h1(n30s*2. + step(.5,sub));
+      R = j < .18 ? .015 : .075*mix(.35, 1.6, j);               // some frames: white band collapses to the core (whiteR -> 0)
+    }
+    if (sDark.x > 0. || sRestart.x > 0.){                        // DARK / RESTART: disc whose palette cycles (restart: smoother), field fades to starfield
+      gPal = ph; gDiscSat = 1.;
+      float D = .24 + .008*sin(tt*5.);   // matches the ref disc's on-screen size
+      float fieldW = sRestart.x > 0. ? 0. : 1. - smoothstep(.05, .2, sDark.y);          // ref f516-521: coloured field + black ring, then stars
+      vec3 bg = mix(stars(), halo(uv, .12, -ph, 1., core, tt, 0.), fieldW);
+      bg *= smoothstep(D*1.15, D*1.35, r);                       // black ring around the disc
+      col = r < D+.008 ? disc(uv, D, tt) : bg;
+    } else {
+      col = halo(uv, R, -ph, 1.0, core, tt, 0.) * gain;
+      if (sSweep.x > 0. && sStrobe.x <= 0. && sRestart.x <= 0.){ // red-tinted mandala behind the field, fading out by ref f420
+        float fade = 1. - smoothstep(1.4, 2.0, sSweep.y);
+        float wgt = fade*(1.-(1.-smoothstep(R*2.4, R*3.6, r)));
+        if (wgt > .001){ vec3 m = mandalaMid(uv, tt*.4, k, age, 1., 0.) * vec3(1., .28, .22); /* slower behind the build */ col = mix(col, m, wgt); }
+      }
+    }
+  }
+  col += (bayer4(gl_FragCoord.xy) - .5)/255.;
+  o = vec4(clamp(col,0.,1.),1.);
+}`;
+// ---- drivers -------------------------------------------------------------------------------------------------------
+const ST = ['idle','mid','sweep','swell','strobe','dark','restart','flash'];
+// 10 s loop retimed to punch3.mp4: build f360-430, strobe f431-517, dark f518-535, restart f536+ (kick f431 <-> 4.3 s)
+export function DEFAULT_DRIVER(t){
+  const L=10, tl=((t%L)+L)%L, S={}; for(const k of ST) S[k]=[0,0];
+  const TB=1.9333, TK=4.3, TH=7.2, TD=7.8, FL=9.5;
+  const beatT=tl-1.0, k=Math.floor(beatT/0.5), age=Math.round((beatT-k*0.5)*60);
+  if (tl<1.0) S.idle=[1,tl];
+  else if (tl<TB) S.mid=[1,tl-1.0];
+  else if (tl<TK){ const b=(tl-TB)/(TK-TB); S.sweep=[1,tl-TB]; S.swell=[b*b,tl-TB]; }
+  else { S.sweep=[0,TK-TB];                                       // finished states hold their local time so phases stay continuous
+    if (tl<TH) S.strobe=[1,tl-TK];
+    else { S.strobe=[0,TH-TK];
+      if (tl<TD) S.dark=[1,tl-TH];
+      else { S.dark=[0,TD-TH]; S.restart=[Math.min(1,(tl-TD)/0.8),tl-TD]; } } }
+  if (tl>=FL && tl<FL+3/60) S.flash=[1,tl-FL];                    // flat flash only at the end of restart (outside ref window)
+  return {...S, beat:[k,age]};
+}
+let DRIVER = DEFAULT_DRIVER;
+export function setDriver(fn){ DRIVER = fn || DEFAULT_DRIVER; }
+export function start(canvas){
+  const gl = canvas.getContext('webgl2',{preserveDrawingBuffer:true, antialias:false});
+  const sh=(ty,src)=>{const s=gl.createShader(ty);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;};
+  const pr=gl.createProgram(); gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS)); gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,FS)); gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+  gl.useProgram(pr);
+  const b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+  const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
+  const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
+  function render(t){
+    const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.uniform2f(U.res,canvas.width,canvas.height); gl.uniform1f(U.t,tq); gl.uniform1f(U.fr,fr);
+    const D=DRIVER(tq); for(const k of ST){ const v=D[k]||[0,0]; gl.uniform2f(SU[k],v[0],v[1]); } gl.uniform2f(U.beat,(D.beat||[0,0])[0],(D.beat||[0,0])[1]);
+    window.__state=D;
+    gl.drawArrays(gl.TRIANGLES,0,3); gl.finish();
+    return fr;
+  }
+  let manual=false, t0=null;
+  window.__drive=(fn)=>setDriver(fn); window.__setDriver=window.__drive;
+  window.__setTime=(t)=>{manual=true; return render(t);};
+  window.__frame=(n)=>{manual=true; return render(n/FPS);};
+  const now=()=> (window.__vt!=null&&window.__vt>0)?window.__vt:performance.now();
+  (function loop(){ if(!manual){ if(t0==null)t0=now(); render((now()-t0)/1000); } requestAnimationFrame(loop); })();
+  window.__ready=true;
+  return {render};
+}
