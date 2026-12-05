@@ -256,7 +256,7 @@ void main(){
              + 5.45*floor(sDark.y*30.+.5)/30.                    // dark: palette keeps stepping (on the disc)
              + 4.0*floor(sRestart.y*30.+.5)/30.;                  // restart: softer stepping (~4 cycles/s)
     float R = .03, gain = 1.;
-    if (sSwell.x > 0.) R = max(mix(.0, .14, sqrt(prog)), .075*smoothstep(.15, 1.0, sSweep.y));              // swell: halo grows out of nothing after ~30 bright frames
+    if (sSwell.x > 0.) R = max(mix(.0, .14, sqrt(prog)), .065*smoothstep(.15, 1.0, sSweep.y));              // swell: halo grows out of nothing after ~30 bright frames
     if (sStrobe.x > 0.){                                         // strobe: white radius jumps per frame, sometimes gone
       float j = h1(n30s*2. + step(.5,sub));
       R = j < .18 ? .015 : .075*mix(.35, 1.6, j);               // some frames: white band collapses to the core (whiteR -> 0)
@@ -280,7 +280,7 @@ void main(){
         float fade = 1. - smoothstep(1.55, 2.05, sSweep.y);       // gone by ~ref f421
         float wgt = fade*smoothstep(max(R*2.0, core*1.9), max(R*3.2, core*2.3) + .001, r);
         if (wgt > .001){
-          vec3 m = petals(uv, .80*sSweep.y + .4, .30*sSweep.y, 0., 24.); m *= .66;   // slow zoom only, slightly dimmed
+          vec3 m = petals(uv, 1.05*sSweep.y + .4, .40*sSweep.y, 0., 24.); m *= .66;   // slow zoom only, slightly dimmed
           float mx = max(m.r, max(m.g, m.b));
           float L = dot(m, vec3(.3,.5,.2)) / .74;
           vec3 red = vec3(min(1., L*1.7), L*L*.45, L*L*L*.2);      // fire map by band luminance: petals stay readable under the red
