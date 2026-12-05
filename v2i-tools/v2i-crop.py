@@ -1,0 +1,13 @@
+from PIL import Image, ImageDraw
+D='/workspace/mv-v2i-stills/'
+# centre crop 270x270 of ref (360x640 scaled to 540x960) vs v2i, x2 upscale
+tiles=[]
+for n in (370,390):
+  for lab,f in (('REF f%d'%n,D+'ref/p3_%04d.png'%n),('v2i f%d'%n,D+'sbs/v%04d.png'%n)):
+    im=Image.open(f).convert('RGB').resize((540,960))
+    c=im.crop((135,345,405,615)).resize((540,540),Image.NEAREST)
+    d=ImageDraw.Draw(c); d.rectangle((0,0,130,22),fill=(0,0,0)); d.text((6,5),lab,fill=(255,255,255))
+    tiles.append(c)
+s=Image.new('RGB',(1080,1080))
+for i,t in enumerate(tiles): s.paste(t,((i%2)*540,(i//2)*540))
+s.save(D+'closeup-crop-v2i-vs-ref-f370-f390.png')
