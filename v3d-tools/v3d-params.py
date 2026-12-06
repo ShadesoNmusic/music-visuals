@@ -3,15 +3,15 @@ NST=90
 KZ=1.025
 KROT=.008
 KW=13.        # mirrored wedges (26 half-wedges = 26 chevrons)
-AG='.999,.962,.925'
-DEC=.9945
+AG='.993,.955,.915'
+DEC=.993
 RS=.075; SR=.008
 SW0=.0; SA=.30
-SI=3.2
+SI=1.9
 SC=.25                # cyan seed edge
-PF=2.1; PD=.20
+PF=2.1; PD=.16
 KG=1.6                # flame tone gain
-AL0=.16; AL1=.45      # alpha from flame luma
+AL0=.45; AL1=.70
 BLUE='.06,.08,.60'
 CE=.35                # cyan gap-side streak
 RO0=.0050; RO1=.0080; RR0=.0080; RR1=.0120; RA1=.022   # f390 ring: thin
@@ -22,7 +22,7 @@ HDK=.20
 LFA=-.22
 LFC=1.74
 LFW=.10
-WT=8.
+WT=5.
 WR=.9
 WA=.10
 HOT=.85

@@ -685,14 +685,14 @@ void main(){
     vec2 ps = (rq/1.0250)*vec2(cos(1.5708 - .5*W + af), sin(1.5708 - .5*W + af));   /* canonical wedge on the long (vertical) axis */
     vec2 tc = (ps*res.y + .5*res)/res;
     vec3 c = texture(uTex, tc).rgb;
-    c *= mix(vec3(.999,.962,.925), vec3(1.), 0.85*smoothstep(0.80, 2.50, min(c.g, c.b))) * 0.9945;   /* v3d: white-hot cores age slower */
+    c *= mix(vec3(.993,.955,.915), vec3(1.), 0.85*smoothstep(0.80, 2.50, min(c.g, c.b))) * 0.9930;   /* v3d: white-hot cores age slower */
     float aw = mod(aq, W); aw = abs(aw - .5*W)/(.5*W);                    /* 0..1 across the half-wedge */
     float ph = fract(uT2*2.100);
-    float pl = smoothstep(0., .08, ph) * (1. - smoothstep(0.200 - .08, 0.200, ph));
+    float pl = smoothstep(0., .08, ph) * (1. - smoothstep(0.160 - .08, 0.160, ph));
     float pk = floor(uT2*2.100); float zz = mod(pk, 2.) < 1. ? min(aw, 1. - aw) : abs(aw - .5);   /* v3d: alternate pulses offset half a chevron -> staggered rows */                                          /* zigzag ring: V apex at every mirror line -> 26 chevrons */
     float bl = exp(-pow((rq - 0.0750*(1. + 0.800*zz))/0.0080, 2.)) * (0.000 + (1.-0.000)*exp(-pow(zz/0.300, 2.)));
-    c += vec3(1., .97, .90) * 3.200 * pl * bl;
-    c += vec3(1., .98, .94) * 8.000 * pl * exp(-pow((rq - 0.0750)/(0.900*0.0080), 2.)) * exp(-pow(zz/0.100, 2.));   /* v3d: white-hot tip at each V apex */
+    c += vec3(1., .97, .90) * 1.900 * pl * bl;
+    c += vec3(1., .98, .94) * 5.000 * pl * exp(-pow((rq - 0.0750)/(0.900*0.0080), 2.)) * exp(-pow(zz/0.100, 2.));   /* v3d: white-hot tip at each V apex */
     c += vec3(.20, .80, 1.) * 0.250 * pl * exp(-pow((rq - 0.0750*(1. + 0.800*zz) - 1.6*0.0080)/(.6*0.0080), 2.));
     o = vec4(c, 1.); return; }
   if (uPass == 2){ vec2 px = 1./vec2(textureSize(uTex,0)); vec3 acc = vec3(0.); float ws = 0.;   /* v3d: separable gaussian */
@@ -773,12 +773,12 @@ void main(){
         gBK = 1. + -0.030*(1. - smoothstep(.25,.55,sSweep.y)) - 0.030*smoothstep(.45,.7,sSweep.y) - 0.350*dkr; gIK = .20*dkr;   /* v2p: navy floor darkens earlier -> blue ~25/17/9 */   /* v2n: lifted navy floor */
         vec2 tcf = gl_FragCoord.xy/res, dro = normalize(uv + 1e-6)*2.5/res;   /* v3: feedback flame over royal blue */
         vec3 F = 1. - exp(-texture(uTex, tcf).rgb*1.600);
-        float al = smoothstep(0.160, 0.450, dot(F, vec3(.3,.5,.2)));
-        float alI = smoothstep(0.160, 0.450, dot(1. - exp(-texture(uTex, tcf - dro).rgb*1.600), vec3(.3,.5,.2)));
+        float al = smoothstep(0.450, 0.700, max(F.r, max(F.g, F.b)));   /* v3d: alpha from peak channel so red outer flames stay solid */
+        float alI = smoothstep(0.450, 0.700, max(max(1. - exp(-texture(uTex, tcf - dro).r*1.600), 1. - exp(-texture(uTex, tcf - dro).g*1.600)), 1. - exp(-texture(uTex, tcf - dro).b*1.600)));
         vec3 bl0 = vec3(.06,.08,.60); vec2 nq = vec2(atan(uv.y,uv.x)*3.2, log(r+1e-4)*3.); vec2 ni = floor(nq), nf = fract(nq); nf = nf*nf*(3.-2.*nf);
         float vn = mix(mix(h21(ni), h21(ni+vec2(1,0)), nf.x), mix(h21(ni+vec2(0,1)), h21(ni+vec2(1,1)), nf.x), nf.y);
         float lF = dot(F, vec3(.3,.5,.2)); vec3 Fs = clamp(mix(vec3(lF), F, 1.50), 0., 1.);   /* v3d: flame saturation hold (white tips stay cream) */
-        float alS = smoothstep(.5*0.160, 0.160, lF);
+        float alS = smoothstep(.5*0.450, 0.450, lF);
         vec3 m = mix(bl0*(.80 + .40*vn)*gBK*(1. - 0.20*alS), Fs, al);   /* v3d: flame edges fall off through dark, gaps stay royal blue */
         m += vec3(.45, .90, 1.)*0.350*max(alI - al, 0.)*(1. - al);
         float wEarly = smoothstep(.040 + .034*ringA, .072 + .030*ringA, zr + .05*ringA*(dot(m, vec3(.3,.5,.2)) - .30));

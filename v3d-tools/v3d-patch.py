@@ -33,8 +33,8 @@ rep("""        vec2 tcf = gl_FragCoord.xy/res, dch = normalize(uv + 1e-6)*uChr/r
         vec3 m = vec3(texture(uTex, tcf + dch).r, texture(uTex, tcf).g, texture(uTex, tcf - dch).b);""",
 '''        vec2 tcf = gl_FragCoord.xy/res, dro = normalize(uv + 1e-6)*2.5/res;   /* v3: feedback flame over royal blue */
         vec3 F = 1. - exp(-texture(uTex, tcf).rgb*%(KG).3f);
-        float al = smoothstep(%(AL0).3f, %(AL1).3f, dot(F, vec3(.3,.5,.2)));
-        float alI = smoothstep(%(AL0).3f, %(AL1).3f, dot(1. - exp(-texture(uTex, tcf - dro).rgb*%(KG).3f), vec3(.3,.5,.2)));
+        float al = smoothstep(%(AL0).3f, %(AL1).3f, max(F.r, max(F.g, F.b)));   /* v3d: alpha from peak channel so red outer flames stay solid */
+        float alI = smoothstep(%(AL0).3f, %(AL1).3f, max(max(1. - exp(-texture(uTex, tcf - dro).r*%(KG).3f), 1. - exp(-texture(uTex, tcf - dro).g*%(KG).3f)), 1. - exp(-texture(uTex, tcf - dro).b*%(KG).3f)));
         vec3 bl0 = vec3(%(BLUE)s); vec2 nq = vec2(atan(uv.y,uv.x)*3.2, log(r+1e-4)*3.); vec2 ni = floor(nq), nf = fract(nq); nf = nf*nf*(3.-2.*nf);
         float vn = mix(mix(h21(ni), h21(ni+vec2(1,0)), nf.x), mix(h21(ni+vec2(0,1)), h21(ni+vec2(1,1)), nf.x), nf.y);
         float lF = dot(F, vec3(.3,.5,.2)); vec3 Fs = clamp(mix(vec3(lF), F, %(SATF).2f), 0., 1.);   /* v3d: flame saturation hold (white tips stay cream) */
