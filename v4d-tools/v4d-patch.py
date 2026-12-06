@@ -66,5 +66,6 @@ repN("    blue *= (.64 + .74*vn) * gBK;","    blue *= (.64 + .74*vn) * gBK * %.3
 rep(");   /* v4d: f426 lift, f380-406 trim */",") + %.3f*exp(-pow((sSweep.y - %.3f)/%.3f, 2.));   /* v4d: f426 lift, f380-406 trim, f416 lift */"%(g('LF4A'),g('LF4C'),g('LF4W')))
 repN("vec3(1.,.42,0.), vec3(.86,.05,0.)","vec3(1.,%.3f,0.), vec3(.86,.05,0.)"%g('B3G'))
 repN("vec3(.86,.05,0.), vec3(.34,0.,0.));","vec3(.86,.05,0.), vec3(%s));   /* v4d: rim fades red -> purple into the blue */"%g('B5'))
+rep("m = mix(fld, m, smoothstep(.20, .60, gCVa));","m = mix(fld, m, smoothstep(%.3f, %.3f, gCVa)*(1. - smoothstep(%.3f, %.3f, r)));   /* v4d: fuller cells -> later sweep gate (keeps corner cycle) */"%(g('GV0'),g('GV1'),g('GR0'),g('GR1')))
 s=s.replace("v4a",VER)
 open(A+'visual.%s.js'%VER,'w').write(s); print('ok',VER)

@@ -742,7 +742,7 @@ void main(){
           rs = mix(rs, T, smoothstep(.42, .55, r));   /* v4d: outer field takes the palette colour itself (dark purple stays dark) */
           float keep = smoothstep(.70, .92, min(m.r, min(m.g, m.b)));
           vec3 fld = mix(m, clamp(rs, 0., 1.), gCY*(.04 + .96*smoothstep(.40, .54, r))*(1.-keep));
-          m = mix(fld, m, smoothstep(.20, .60, gCVa)); }                  /* v4d: sweep on field + gaps only, petal bodies unswept */
+          m = mix(fld, m, smoothstep(0.550, 1.100, gCVa)*(1. - smoothstep(0.480, 0.600, r)));   /* v4d: fuller cells -> later sweep gate (keeps corner cycle) */ }                  /* v4d: sweep on field + gaps only, petal bodies unswept */
         vec4 rg = buildRing(r);
         rg.a *= ringA;
         vec3 early = mix((vec3(.03,.09,.44) + .22*m)*mix(1., 0.190, ringA), m, wEarly);   /* v2p: bluer navy, not black */   /* dark navy zone at f390 */   /* dim royal-blue zone, faint petal ghosts, soft edge */
@@ -752,7 +752,7 @@ void main(){
         { float yy = sSweep.y;        /* v2p: luma shaping through the sweep (f370 .33 .. f416 1.87) */
           float lg = yy < .67 ? mix(0.11, 0.05, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(0.05, 0.34, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(0.34, 0.2, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(0.2, 0.12, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(0.12, 0.07, smoothstep(1.53,1.8,yy)) : 0.07*(1. - smoothstep(1.83,1.97,yy));
           col *= 1. + lg*(1.-tw); }
-        col *= 1. + DIPB*exp(-pow((sSweep.y - 1.97)/.075, 2.)) + .58*exp(-pow((sSweep.y - 2.083)/.033, 2.)) + .22*exp(-pow((sSweep.y - 1.48)/.15, 2.)) - .03*exp(-pow((sSweep.y - 1.83)/.07, 2.)) + 0.160*exp(-pow((sSweep.y - 2.0)/.035, 2.)) + 0.220*exp(-pow((sSweep.y - 1.720)/0.120, 2.)) + 0.045*exp(-pow((sSweep.y - 2.200)/.025, 2.)) + 0.220*exp(-pow((sSweep.y - 1.450)/0.250, 2.)) + 0.180*exp(-pow((sSweep.y - 1.860)/0.070, 2.));   /* v4d: f426 lift, f380-406 trim, f416 lift */   /* v4d: f410-417 trim */   /* v2p: trim f413-416 */   /* v2o: lift f422-f423 */   /* v2n: shallower f417-f421 dip */
+        col *= 1. + DIPB*exp(-pow((sSweep.y - 1.97)/.075, 2.)) + .58*exp(-pow((sSweep.y - 2.083)/.033, 2.)) + .22*exp(-pow((sSweep.y - 1.48)/.15, 2.)) - .03*exp(-pow((sSweep.y - 1.83)/.07, 2.)) + 0.160*exp(-pow((sSweep.y - 2.0)/.035, 2.)) + 0.080*exp(-pow((sSweep.y - 1.720)/0.120, 2.)) + 0.045*exp(-pow((sSweep.y - 2.200)/.025, 2.)) + 0.080*exp(-pow((sSweep.y - 1.450)/0.250, 2.)) + 0.180*exp(-pow((sSweep.y - 1.860)/0.070, 2.));   /* v4d: f426 lift, f380-406 trim, f416 lift */   /* v4d: f410-417 trim */   /* v2p: trim f413-416 */   /* v2o: lift f422-f423 */   /* v2n: shallower f417-f421 dip */
         vec4 bc = buildCore(r);
         col = mix(col, bc.rgb, bc.a);
       }
