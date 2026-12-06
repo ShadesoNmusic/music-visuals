@@ -1,0 +1,20 @@
+VER='v4a'
+KL=2.40
+SH=.14         # spiral shear (two crossing spiral families)
+CR=.0          # counter-rotation speed of alternate rings (rad per sweep-second)
+ST1=.50
+XS=1.0         # angular squeeze
+OV=1.40
+SDK=.35        # sd scale
+C0=2.5; C1=3.0 # edge softness (v2r)
+ET=.36
+STKT=.70       # seam streak threshold (v2r .70)
+GLW=.30
+YB=.15
+TIPK=2.0
+E='0., .09, .22, .335, .545, .87'
+BK2=.58
+GIK=.05
+LFA=-.15
+LFC=1.72
+LFW=.12
