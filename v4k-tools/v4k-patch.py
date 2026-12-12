@@ -1,0 +1,48 @@
+# v4k: built on the frozen v4j (65e6e11), read from git. Unlocked: 0-2 s and 7-10 s.
+import subprocess
+A='/workspace/music-visuals/app/'; P={}
+exec(open(A+'v4k-tools/v4k-params.py').read(),P); g=lambda k:P[k]
+s=subprocess.check_output(['git','-C',A,'show','65e6e11:visual.v4j.js']).decode()
+def rep(a,b):
+    global s
+    assert s.count(a)==1, a[:90]; s=s.replace(a,b,1)
+rep("vec3 gSEC = vec3(.5,.95,1.); float gSEW","vec3 gSEC = vec3(%s); float gSEW"%g('SECK'))
+rep("gEA*gEA*smoothstep(.28, .56, r)*0.300);","gEA*gEA*smoothstep(.28, .56, r)*%.3f);"%g('CWK'))
+rep("col.g = min(1., col.g + (gEA > 0. ? min(1., pow(gEA, 0.450)*2.000) : 0.)*(1. - gLD)*0.360*","col.g = min(1., col.g + (gEA > 0. ? min(1., pow(gEA, 0.450)*2.000) : 0.)*(1. - gLD)*%.3f*"%g('RGK'))
+rep("1. + 0.900*eE*(1. - gLD)*(1. - smoothstep(.45, .75, col.g))","1. + (%.3f + %.3f*(1. - eE))*eE*(1. - gLD)*(1. - smoothstep(.45, .75, col.g))"%(g('SAT0'),g('SATL')))
+rep("smoothstep(0.620, 0.620 + .06, h1v));","smoothstep(%.3f, %.3f + .06, h1v));"%(g('DK0K'),g('DK0K')))
+rep("gWCa = 0.750, gLD = 0.;","gWCa = %.3f, gLD = 0.;"%g('WCEK'))
+rep("blue = mix(blue, clamp(blue*mix(1.3, 1.25, gLD) + mix(vec3(.0,.04,.2), vec3(.0,.03,.12), gLD), 0., 1.), gEA);","blue = mix(blue, clamp(blue*mix(1.3, 1.25, gLD) + mix(vec3(.0,.04,.2), vec3(.0,.03,.12), gLD), 0., 1.), gEA);\n  blue *= 1. - (gEA > 0. ? %.3f*(1. - pow(gEA, 0.450)) : 0.)*(1. - gLD);   /* v4k: darker blue gaps toward 1-2 s */"%g('BGD'))
+rep("col.g = mix(col.g, max(col.g, col.b*0.650), gEA*(1. - gLD)*0.100*","col.g = mix(col.g, max(col.g, col.b*0.650), gEA*(1. - gLD)*%.3f*"%g('CYAK'))
+rep("col *= 1. - 0.400*gEA*(1. - gLD)*(1. - smoothstep(0.020, 0.090, r));","col *= 1. - %.3f*gEA*(1. - gLD)*(1. - smoothstep(0.020, 0.090, r));"%g('HCDK'))
+rep("  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);","  if (gEA > 0.) { float lt = (1. - pow(gEA, 0.450))*(1. - gLD);\n    col = mix(col, vec3(.03,.16,.85)*(.35 + .9*dot(col, vec3(.2126,.7152,.0722))), %.3f*lt*smoothstep(.05, .35, col.r - col.b)*smoothstep(.2, .5, col.g));   /* v4k: 1-2 s orange cells -> blue, as the ref drifts blue */\n    col = mix(col, vec3(.05,.55,.95)*(.4 + .8*dot(col, vec3(.2126,.7152,.0722))), %.3f*lt*smoothstep(.1, .4, col.b - col.r)*smoothstep(.45, .75, col.g)); }   /* v4k: 1-2 s cyan -> blue */\n  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);"%(g('OBL'),g('CBL')))
+rep("smoothstep(.1, .4, col.b - col.r)*smoothstep(.45, .75, col.g)); }","smoothstep(.1, .4, col.b - col.r)*smoothstep(.45, .75, col.g));\n    col = mix(col, vec3(.03,.16,.85)*(.35 + .9*dot(col, vec3(.2126,.7152,.0722))), %.3f*lt*smoothstep(.05, .3, col.r - col.b)*(1. - smoothstep(.2, .45, col.g))); }"%g('RBL'))
+rep("col.g = mix(col.g, max(col.g, col.b*0.650), gEA*(1. - gLD)*%.3f*"%g('CYAK'), "col.g = mix(col.g, max(col.g, col.b*0.650), gEA*(1. - gLD)*%.3f*"%g('CYAK'))
+rep("col = mix(col, vec3(.05,.55,.95)*(.4 + .8*dot(col, vec3(.2126,.7152,.0722))), %.3f*lt*smoothstep(.1, .4, col.b - col.r)*smoothstep(.45, .75, col.g));"%g('CBL'),"col.r = mix(col.r, col.r*%.3f, lt*smoothstep(.1, .4, col.b - col.r)); col.g = mix(col.g, col.g*%.3f, lt*smoothstep(.1, .4, col.b - col.r));"%(g('CBR'),g('CBG')))
+rep("  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);","  if (gEA > 0.) { float eK = pow(gEA, 0.450); col.g *= 1. - %.3f*eK*(1. - gLD)*smoothstep(.05, .3, col.b - col.r)*smoothstep(.5, .8, col.g); col *= 1. + %.3f*(1. - eK)*(1. - gLD); }   /* v4k: 0-1 s cyan -> blue; lift 1-2 s */\n  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);"%(g('CGB'),g('LIFT')))
+rep("  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);","  if (gEA > 0.) { float ltD = (1. - pow(gEA, 0.450))*(1. - gLD); float vD = max(col.r, max(col.g, col.b)); col *= 1. - %.3f*ltD*(1. - smoothstep(%.3f, %.3f, vD)); }   /* v4k: darken low-value gaps toward 1-2 s */\n  col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);"%(g('DKG'),g('DKGA'),g('DKGB')))
+rep("gEA = 1.000; gFN = 1.000;","gEA = 1.000; gFN = %.3f;"%g('FNL'))
+rep("float RBe = 0.0020*(1. - 0.800*gEA), RB2e = 0.0026*(1. - 0.800*gEA);","float RBe = 0.0020*(1. - 0.800*gEA)*(1. + %.3f*gLD), RB2e = 0.0026*(1. - 0.800*gEA)*(1. + %.3f*gLD);"%(g('BLL'),g('BLL')))
+rep("m.g += 0.550*smoothstep(1.300, 1.900, tR)","m.g += %.3f*smoothstep(1.300, 1.900, tR)"%g('GAK'))
+rep("m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, 1.150);","m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, %.3f);"%g('SATL2'))
+rep("gLD = 1.; gITa = 0.100;","gLD = 1.; gITa = %.3f;"%g('ITK'))
+rep("col = mix(col, gINT*(.30 + .95*dot(col, vec3(.2126,.7152,.0722))), gITa*gEA);","col = mix(col, gINT*(.30 + .95*dot(col, vec3(.2126,.7152,.0722))), gITa*gEA*(gLD > .5 ? smoothstep(gSEW*%.3f, gSEW*%.3f, sd) : 1.));"%(g('ITA'),g('ITB')))
+rep("  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m,","  m.g *= 1. - %.3f*smoothstep(.05, .3, m.r - m.b)*smoothstep(.15, .45, m.g - m.b);   /* v4k: orange -> red */\n  m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, 1. + %.3f*smoothstep(.1, .4, m.b - m.r));   /* v4k: saturate blue cells */\n  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m,"%(g('O2R'),g('BSAT')))
+rep("  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m,","  { float yl = smoothstep(.25, .5, m.g - m.b)*smoothstep(.55, .85, m.r)*smoothstep(.35, .7, m.g); m = mix(m, vec3(1., .97, .86)*(.75 + .25*dot(m, vec3(.2126,.7152,.0722))), %.3f*yl); }   /* v4k: yellow seams -> pale yellow-white */\n  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m,"%g('YPW'))
+rep("col *= 1. - 0.110*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);","col *= 1. - %.3f*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);"%g('LMK'))
+
+rep("float gFN = 1., gEA = 0.;","float gFN = 1., gEA = 0.; float gLate = 0.;")
+rep("gEA = 1.000; gFN = %.3f;"%g('FNL'), "gLate = step(0.12, tR); gEA = 1.000; gFN = mix(1., %.3f, gLate);"%g('FNL'))
+rep("gEA = 0.; gFN = 1.;\n  return m;","gEA = 0.; gFN = 1.; gLate = 0.;\n  return m;")
+rep("(1. + %.3f*gLD), RB2e"%g('BLL'), "(1. + %.3f*gLD*gLate), RB2e"%g('BLL'))
+rep("(1. + %.3f*gLD);   /* v4j: crisper"%g('BLL'), "(1. + %.3f*gLD*gLate);   /* v4j: crisper"%g('BLL'))
+rep("gLD = 1.; gITa = %.3f;"%g('ITK'), "gLD = 1.; gITa = mix(0.100, %.3f, gLate);"%g('ITK'))
+rep("gITa*gEA*(gLD > .5 ?","gITa*gEA*(gLD*gLate > .5 ?")
+rep("m.g += %.3f*smoothstep(1.300, 1.900, tR)"%g('GAK'), "m.g += mix(0.550, %.3f, gLate)*smoothstep(1.300, 1.900, tR)"%g('GAK'))
+rep("m, 1.350);","m, mix(1.150, 1.350, gLate));")
+rep("m.g *= 1. - %.3f*smoothstep(.05, .3, m.r - m.b)"%g('O2R'), "m.g *= 1. - %.3f*gLate*smoothstep(.05, .3, m.r - m.b)"%g('O2R'))
+rep("m, 1. + %.3f*smoothstep(.1, .4, m.b - m.r));"%g('BSAT'), "m, 1. + %.3f*gLate*smoothstep(.1, .4, m.b - m.r));"%g('BSAT'))
+rep("0.850*yl); }","%.3f*gLate*yl); }"%g('YPW'))
+
+s=s.replace("v4j","v4k")
+open(A+'visual.v4k.js','w').write(s); print('ok v4k')
