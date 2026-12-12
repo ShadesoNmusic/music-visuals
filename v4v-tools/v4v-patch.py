@@ -15,6 +15,7 @@ rep("    if (wb > .5) gm = mix(gm, pc, step(0.820, r/D));","    if (wb > .5) gm 
 rep("gm *= wb > .5 ? 1. : 1.300;","gm *= wb > .5 ? 1. : %.3f;"%g('ENL'))
 rep("wb > .5 ? (pl < .6 ? 0.110 : 0.050) : 0.035","wb > .5 ? (pl < .6 ? %.3f : (pl > .95 ? %.3f : %.3f)) : 0.035"%(g('LWO'),g('LWW'),g('LWB')))
 rep("    vec3 cW = mix(mix(pc*","    cS *= mix(1., %.3f, 1. - smoothstep(.05, .20, distance(pc, vec3(.02,.016,.63))));   /* v4v: dimmer spheres on the navy phase (luma balance) */\n    vec3 cW = mix(mix(pc*"%g('NVS'))
+exec(open(A+'v4v-tools/v4v-spec.py').read())
 #@@END@@
 s=s.replace("v4u","v4v")
 open(A+'visual.v4v.js','w').write(s); print('ok v4v')

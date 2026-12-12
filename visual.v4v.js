@@ -740,27 +740,27 @@ vec3 latDisc(vec2 uv, float D, float tR){      // v4v: warm lattice disc (ref 7-
     float dr = 1. - smoothstep(.05, .20, distance(pc, vec3(.43,.0,.06)));   /* dark-red phase weight */
 
     float par = 0.; float cpro = 0.;
-    { float aR = 0.500*D, dmin = 1e3, cnt = 0.; for (int k = 0; k < 30; k++) { float th = tR*0.250 + 0.000*6.2831853/30.*(tR*5. + 0.070) + 6.2831853*float(k)/30.; vec2 c = aR*vec2(cos(th), sin(th)); float dc = length(uv - c); dmin = min(dmin, abs(dc - aR)); cnt += step(dc, aR); }
+    { float aR = 0.500*D, dmin = 1e3, cnt = 0.; for (int k = 0; k < 18; k++) { float th = tR*0.250 + 0.000*6.2831853/18.*(tR*5. + 0.070) + 6.2831853*float(k)/18.; vec2 c = aR*vec2(cos(th), sin(th)); float dc = length(uv - c); dmin = min(dmin, abs(dc - aR)); cnt += step(dc, aR); }
       sdm = dmin/D*5.500/clamp(r/D/0.350, 0.120, 1.); par = mod(cnt, 2.); }   /* v4v: line width scales with the arc spacing near the centre -> fine mesh to the middle, no soft centre disc */   /* v4v: finer crossing circular arcs (more circles through the centre) */
     cpro = smoothstep(.02, 0.100, sdm);   /* cell profile: 0 at the arc -> 1 inside */
     float core = pow(cpro, 1.500);   /* v4v: radial profile toward each cell centre */
-    vec3 RBL = vec3(.075,.145,.584);   /* ref bright-phase cell royal blue (19,37,149) */
-    vec3 cB = mix(RBL, vec3(.13,.15,.40), par*1.000);   /* bright phases: FLAT royal-blue / navy cells, no gradient */
-    vec3 lB = pl < .6 ? vec3(1., .96, .85) : pc;   /* bright-phase lines: cream (orange phase), white, ice */
-    vec3 cS = mix(vec3(.90,.12,.04), vec3(.85,.36,.10), core); cS = mix(cS, vec3(1., .96, .85), 0.150*pow(core, 4.));
-    cS = mix(vec3(.02,.016,.30), cS*(0.450 + 0.900*core), smoothstep(0., 0.800, cpro));   /* v4v dark-phase sphere shading */
-    cS = mix(cS, mix(vec3(0.180,.0,.02), vec3(1.000,0.300,0.240), pow(core, 1.500)), dr);   /* dark-red phase: dark red cells */
-    cS *= mix(1., 0.550, 1. - smoothstep(.05, .20, distance(pc, vec3(.02,.016,.63))));   /* v4v: dimmer spheres on the navy phase (luma balance) */
-    vec3 cW = mix(mix(pc*1.000, cS, 1.000), cS, max(par, dr));   /* v4v: spheres in every dark-phase cell */   /* dark phases: spheres fill the cells (SPA: share on the non-alternate cells) */   /* dark phases: spheres on alternate cells */
-    vec3 lD = mix(vec3(.04,.10,.75), vec3(0.250,.03,.03), dr);   /* dark-phase lattice: royal blue (black on the dark-red phase) */
-    { float tb = clamp(1. - sdm/0.080, 0., 1.); lD *= 0.600 + 0.600*tb*tb; }   /* v4v tube shading, dark phases only */
-    vec3 gc = wb > .5 ? cB : cW; vec3 gl = wb > .5 ? lB : lD;   /* half-cycle swap: dark cells + light lines <-> bright cells + dark lines */
-    vec3 gm = mix(gl, gc, smoothstep(.02, wb > .5 ? (pl < .6 ? 0.130 : (pl > .95 ? 0.085 : 0.065)) : 0.035, sdm));   /* bright phases: bolder light lattice */
-    if (wb < .5) gm = mix(gm, vec3(1.), 0.150*exp(-pow(sdm/0.010, 2.)));   /* thin white arc cores on the dark phases only */
-    if (wb > .5) gm = mix(gm, pl < .6 ? pc*1.250 : vec3(0.250,0.350,0.680), step(0.720, r/D));   /* v4v: wider rim; orange (brighter) on the orange phase, blue on the white/ice phases like the ref */   /* orange (frame-colour) rim only on the bright phases */
-    gm *= wb > .5 ? 1. : 1.000;   /* v4v dark-phase envelope; bright phases unscaled (pure colours) */
-    m = mix(m, gm, 1.000*gLate*(1. - smoothstep(.88, .93, r/D))); }   /* v4v: gradient-mapped lattice; replaces v4v's hard alternate-frame stretch+invert */
-  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m, mix(vec3(.03,.06,.45), gSEC, smoothstep(.02, .2, dot(gSEC, vec3(.2126,.7152,.0722))))*1.000, rm*0.850); }   /* v4v: coloured rim ring like the ref disc edge */
+    const vec3 SDL[6] = vec3[6](vec3(0.369,0.255,0.278),vec3(0.255,0.196,0.357),vec3(0.192,0.153,0.369),vec3(0.200,0.043,0.267),vec3(0.275,0.067,0.192),vec3(0.318,0.075,0.137));
+    const vec3 SRG[6] = vec3[6](vec3(0.847,0.851,0.757),vec3(0.745,0.827,0.847),vec3(0.675,0.808,0.902),vec3(0.757,0.714,0.702),vec3(0.792,0.741,0.686),vec3(0.847,0.792,0.702));
+    const vec3 SCB[6] = vec3[6](vec3(0.318,0.384,0.643),vec3(0.106,0.310,0.796),vec3(0.031,0.192,0.741),vec3(0.600,0.145,0.078),vec3(0.710,0.259,0.039),vec3(0.780,0.310,0.051));
+    const vec3 SHC[6] = vec3[6](vec3(0.761,0.741,0.514),vec3(0.396,0.639,0.878),vec3(0.467,0.506,0.600),vec3(0.918,0.537,0.196),vec3(0.953,0.635,0.239),vec3(0.976,0.694,0.271));
+    const vec3 SRM[6] = vec3[6](vec3(0.859,0.678,0.365),vec3(0.459,0.765,0.890),vec3(0.145,0.533,0.886),vec3(0.098,0.012,0.412),vec3(0.416,0.027,0.067),vec3(0.694,0.071,0.035));
+    const float SPG[6] = float[6](1.180,1.200,1.170,0.660,0.780,0.860);
+    int pi6 = int(floor(fract(ph)*6.)) % 6;   /* v4v spec: hard per-frame phase index (n548..n553 order) */
+    float hotc = mix(1., 0.350, abs(par - wb));   /* half-cycle swap: hot cores move to the other cell parity (lag-3 inversion) */
+    vec3 cell = mix(SCB[pi6], SHC[pi6], pow(core, 2.500)*hotc);   /* saturated in-phase gradient: body -> hot core */
+    cell = mix(wb > .5 ? vec3(.212,.106,.349) : SDL[pi6]*1.3, cell, smoothstep(0., 0.500, cpro));   /* purple / dark-red shadow side toward the lattice */
+    cell *= mix(0.650, 1., hotc);
+    vec3 gm = mix(SDL[pi6], cell, smoothstep(.02, wb > .5 ? 0.050 : 0.110, sdm));   /* thin dark structural lines (wider on dark phases) */
+    gm = mix(gm, SRG[pi6], 0.900*exp(-pow(sdm/0.016, 2.)));   /* thin cream/ice highlight ridge (190-216, never 255) */
+    gm = mix(gm, SRM[pi6]*mix(.8, 1.1, smoothstep(0.880, .97, r/D)), smoothstep(0.880, 0.900, r/D));   /* rim */
+    gm *= SPG[pi6];
+    m = mix(m, gm, 1.000*gLate*(1. - smoothstep(.985, .995, r/D))); }   /* v4v: gradient-mapped lattice; replaces v4v's hard alternate-frame stretch+invert */
+  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m, mix(vec3(.03,.06,.45), gSEC, smoothstep(.02, .2, dot(gSEC, vec3(.2126,.7152,.0722))))*1.000, rm*0.000); }   /* v4v: coloured rim ring like the ref disc edge */
   gEA = 0.; gFN = 1.; gLate = 0.;
   return m;
 }
