@@ -1,0 +1,31 @@
+# v4z: built on the frozen v4y (5d4bfd7): directional (radially swept) lit-sphere cells, dark gaps
+import subprocess, re
+A='/workspace/music-visuals/app/'; P={}
+exec(open(A+'v4z-tools/v4z-params.py').read(),P); g=lambda k:P[k]
+s=subprocess.check_output(['git','-C',A,'show','5d4bfd7:visual.v4y.js']).decode()
+def rep(a,b):
+    global s
+    assert s.count(a)==1, a[:90]; s=s.replace(a,b,1)
+F=lambda L:",".join("%.3f"%x for x in L)
+# directional term: radial derivative of the distance-to-lattice (sampled at uv +/- eps along the radius)
+rep("{ float aR = 0.520*D, dmin = 1e3, cnt = 0.;","float gdir = 0.; { float aR = 0.520*D, dmin = 1e3, cnt = 0., dP = 1e3, dM = 1e3; vec2 eR = normalize(uv + 1e-6)*%.4f*D;"%g('EPS'))
+rep("dmin = min(dmin, abs(dc - aR)); cnt += step(dc, aR);","dmin = min(dmin, abs(dc - aR)); cnt += step(dc, aR); dP = min(dP, abs(length(uv + eR - c) - aR)); dM = min(dM, abs(length(uv - eR - c) - aR));")
+rep("sdm = dmin/D*5.500*sc0;","sdm = dmin/D*5.500*sc0; gdir = clamp((dP - dM)/(2.*%.4f*D), -1., 1.);   /* v4z: +1 on the inner (centre-facing) side of a cell, -1 on the outer side */"%g('EPS'))
+i=s.index("    if (wb > .5) { float c = clamp(core + SBO[min(pi6, 2)], 0., 1.);"); j=s.index("\n", s.index("    else { cell = mix(vec3(.30,.02,.03)", i))+1
+blk='''    float hs = clamp(.5 - %.3f*gdir*(1. - %.3f*core), 0., 1.);   /* v4z: measured on the ref: cool (blue/cyan) side faces the centre, hot (yellow/orange/red) side faces outward */
+    float gap = smoothstep(.02, wb > .5 ? %.3f : %.3f, sdm);   /* dark gaps between cells, not drawn outlines */
+    if (wb > .5) {   /* bright lit sphere: deep blue (inner) -> cyan -> near-white -> yellow -> orange -> red (outer) */
+      cell = mix(vec3(.03,.10,.62), vec3(.20,.78,1.), smoothstep(.12, .30, hs)); cell = mix(cell, vec3(.97,.97,.90), smoothstep(.30, .44, hs)); cell = mix(cell, vec3(1.,.86,.20), smoothstep(.44, .60, hs)); cell = mix(cell, vec3(.98,.50,.08), smoothstep(.62, .80, hs)); cell = mix(cell, vec3(.85,.16,.04), smoothstep(.82, 1., hs)); }
+    else {   /* dark glowing sphere: small ice/blue streak (inner) -> white-yellow hotspot -> yellow-orange -> red-orange body -> dark red (outer) */
+      cell = mix(vec3(.08,.25,.85), vec3(.75,.90,1.), smoothstep(.06, .14, hs)); cell = mix(cell, vec3(1.,.92,.60), smoothstep(.16, .24, hs)); cell = mix(cell, vec3(1.,.58,.10), smoothstep(.26, .38, hs)); cell = mix(cell, vec3(.82,.24,.06), smoothstep(.40, .60, hs)); cell = mix(cell, vec3(.36,.05,.03), smoothstep(.72, 1., hs)); }
+    cell *= gap;
+'''%(g("HG"),g("HCK"),g("GW"),g("GWD"))
+s=s[:i]+blk+s[j:]
+rep("    if (wb < .5) cell *= mix(0.750, 1., hotc);","")
+rep("vec3 gm = mix(SDL[pi6], cell, smoothstep(.02, SLW[pi6], sdm));","vec3 gm = mix(vec3(.02,.01,.02), cell, smoothstep(.0, wb > .5 ? %.3f : %.3f, sdm));   /* v4z: near-black thin gaps */"%(g('SLWB'),g('SLWD')))
+rep("1.000*exp(-pow(sdr/SRW[pi6], 2.)));","(wb > .5 ? %.3f : 0.)*exp(-pow(sdr/SRW[pi6], 2.)));   /* v4z: soft ridges on bright only, no drawn outlines on dark */"%g('RGAB'))
+rep("0.700*smoothstep(0.880, .985, r/D));","%.3f*smoothstep(0.880, .985, r/D));\n    if (wb < .5) gm *= mix(1., %.3f, smoothstep(.65, .98, r/D));   /* v4z: dark phases darken toward the disc edge like the ref */"%(g('GLA'),g('EDK')))
+rep("(1. - smoothstep(.985, .995, r/D))); }","(1. - smoothstep(.996, 1.004, r/D))); }")
+s=re.sub(r"const float SPG\[6\] = float\[6\]\([^)]*\);","const float SPG[6] = float[6](%s);"%F(g('SPG')),s,count=1)
+s=s.replace("v4y","v4z")
+open(A+'visual.v4z.js','w').write(s); print('ok v4z')
