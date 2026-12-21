@@ -1,0 +1,1053 @@
+// visual.v2g.js — v2f + new log-polar teardrop PETAL field (bold pointed petals, ~24-28/ring, ~6 rings, half-offset rings,
+// hard fwidth-antialiased colour bands) used for build, mid, idle disc and dark/restart discs (10101).
+// v2f notes: v2e + dark-weighted strobe palette, ref-shaped build (bright mandala -> halo grows, mandala sinks under red),
+// one colour family per frame on the dark/restart disc (10101). Same state/driver API as v2e.
+// v2e notes: Look = named states, each with its own intensity (0..1) and local time:
+//   idle (mandala disc), mid (full mandala + beat kick halos), sweep (slow monotonic palette sweep), swell (halo white band
+//   swells), strobe (per-frame palette steps, white radius jitters), dark (mandala disc whose palette cycles, field fading to
+//   starfield), restart (softer blended sweep), flash (flat white/black/white).
+// A driver(t) maps time -> {state: [intensity, localTime], beat: [k, ageFrames]}. DEFAULT_DRIVER is the 10 s loop retimed to
+// punch3.mp4 (kick f431 <-> 4.3 s). Swap it with window.__drive(fn) / setDriver(fn) (e.g. audio later). __setTime(t), __frame(n).
+export const BPM = 120, FPS = 60, T0 = 1.0;
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }`;
+const FS = `#version 300 es
+precision highp float;
+uniform vec2 res; uniform float t; uniform float fr; out vec4 o;
+uniform vec2 sIdle, sMid, sSweep, sSwell, sStrobe, sDark, sRestart, sFlash, uBeat; // (intensity, local time); uBeat=(k, age frames)
+float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
+vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
+float gBK = 1., gIK = 0.;   /* v2m: build blue brightness, inner-flame dimming */
+float gPal = 0.; float gDiscSat = 0.; float gFull = 0.; float gWarp = 0.;
+// strobe palette warp: ~40% of the cycle spent in black / navy / deep red, white squeezed to <=1 frame per cycle
+float warpX(float x){ float q = fract(x); return q < .5 ? .88 + q/.5*.24 : .12 + (q-.5)/.5*.76; }   // global palette offset (dark state cycles the disc palette)
+#define TAU 6.2831853
+// cyclic fire/ice palette (period 1): black blue cyan white yellow orange red darkred black
+vec3 cyc(float x){
+  x = fract(x);
+  vec3 c[9] = vec3[9](vec3(0.),vec3(0.,.1,1.),vec3(0.,.9,1.),vec3(1.),vec3(1.,.95,0.),vec3(1.,.5,0.),vec3(1.,0.,0.),vec3(.45,0.,0.),vec3(0.));
+  float s[9] = float[9](0.,.14,.28,.40,.52,.64,.76,.90,1.);
+  for(int i=0;i<8;i++){ if(x<=s[i+1]){ return mix(c[i],c[i+1],(x-s[i])/(s[i+1]-s[i])); } }
+  return vec3(0.);
+}
+vec3 cycH(float x){ // halo-only palette: thinner blue ring, ~1.3x wider white band
+  x = fract(x);
+  vec3 c[10] = vec3[10](vec3(0.),vec3(0.,.1,1.),vec3(0.,.85,1.),vec3(1.),vec3(1.),vec3(1.,.95,0.),vec3(1.,.5,0.),vec3(1.,0.,0.),vec3(.45,0.,0.),vec3(0.));
+  float s[10] = float[10](0.,.14,.27,.34,.47,.56,.66,.78,.90,1.); // v2b-width blue ring, wide white kept
+  for(int i=0;i<9;i++){ if(x<=s[i+1]){ return mix(c[i],c[i+1],(x-s[i])/(s[i+1]-s[i])); } }
+  return vec3(0.);
+}
+float h21(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+// beat-dependent palette offset & petal count (palette swap per beat)
+float boff(float k){ int i=int(mod(k,4.)); return gPal + (i==0?0.:i==1?.43:i==2?.66:.21); }
+vec3 mandala(vec2 uv, float tt, float k, float age, float zoomJ, float idle){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float N = idle>.5 ? 20. : (int(mod(k,2.))==0) ? 24. : 20.;
+  float K = N/TAU;
+  float L = (log(r) - log(zoomJ))*K - tt*0.9;    // ring coordinate (conformal), petals stream outward
+  // two interleaved petal layers (second offset half a ring + half a petal) -> overlapping petals, no gaps
+  float g = 9.;
+  for (int layer=0; layer<2; layer++){
+    float Ll = L + .5*float(layer);
+    float ring = floor(Ll);
+    float rot = tt*0.35*(mod(k,2.)<1.?1.:-1.)*(mod(ring,2.)<1.?1.:-.6); // alternate rings counter-rotate
+    float A = (a + rot)/TAU*N + .5*float(layer);
+    float fl = fract(Ll), fa = fract(A) - .5;     // fl: 0 inner base -> 1 outer tip
+    float w = .62*pow(max(1.-fl,0.), .6) + .02;    // curved sides narrowing to a pointed tip
+    float d = abs(fa)/w;
+    float gl = max(d, fl*.95 + d*.2);              // nested arch contours
+    if (gl < g) g = gl;                            // nearest-petal wins where they overlap
+  }
+  float ph = fract(tt*1.9);
+  float sat = idle>.5 ? smoothstep(.26,.36,r) : smoothstep(.06,.30,r); // idle r is in disc units (uv*2.1), rim ~.41 // saturated only on outer rings / rim
+  vec3 bc = cyc(.155 + boff(k)), rc = cyc(.74 + boff(k)), yc = cyc(.58 + boff(k)), cc = cyc(.27 + boff(k));
+  if (idle>.5){ rc = vec3(.6,.03,.1); yc = vec3(.95,.7,.15); bc = vec3(.15,.08,.6); cc = bc; }
+  float centreLift = 1.-smoothstep(.0,.30,r);       // interior gets lighter toward the centre
+  vec3 lite = mix(vec3(.62,.50,.62), vec3(.70,.60,.70), centreLift);   // measured: ref interior luma ~92, sd ~50
+  vec3 dark = mix(vec3(.16,.10,.16), vec3(.24,.18,.24), centreLift);   // low-contrast mauve
+  float st = fract(g*(idle>.5?3.:6.) - ph);
+  vec3 col = st < .5 ? lite : dark;               // pale nested stripes inside each petal
+  // saturated rings: nested arch bands step hard through the full fire/ice palette (like punch3_300)
+  float gb = floor(g*7. - ph*7.)/7.;
+  vec3 edge = cyc(gb*.85 + boff(k) + .30);
+  if (idle>.5) edge = mix(edge, vec3(.35,.05,.25), .35);     // idle rim: darker purple / maroon
+  vec3 paleEdge = col;
+  col = mix(paleEdge, edge, sat);
+  // soft mauve core
+  float cr = .028*zoomJ;
+  col = mix(col, mix(vec3(.58,.48,.60), vec3(.44,.35,.46), r/cr), 1.-smoothstep(cr*.8, cr, r));
+  return col;
+}
+vec3 mandalaMid(vec2 uv, float tt, float k, float age, float zoomJ, float idle){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float N = idle>.5 ? 24. : (int(mod(k,2.))==0) ? 20. : 16.;
+  float K = N/TAU;
+  float L = log(r) - log(zoomJ) - tt*0.9;      // continuous inward zoom + beat scale jump (faster than v2c: never reads frozen)
+  float A = a + tt*0.6*(mod(k,2.)<1.?1.:-1.);   // rotation flips direction per beat
+  float u = L*K + A*N/TAU, v = L*K - A*N/TAU;    // crossing log spirals (conformal lattice)
+  vec2 f = fract(vec2(u,v));
+  // curved chevrons: nested V petals whose arms bow like circle arcs (pointed petal tips outward)
+  float mn = min(f.x,f.y), mx = max(f.x,f.y);
+  float d = mx - .30*mn*mn;                      // arms bow inward -> pointed, curved petal tips
+  float ph = fract(tt*1.9);
+  vec3 bc = cyc(.155 + boff(k));                  // deep blue (palette-swapped per beat)
+  vec3 cc = cyc(.27 + boff(k)), rc = cyc(.74 + boff(k)), yc = cyc(.58 + boff(k));
+  vec3 lite = idle>.5 ? vec3(.80,.74,.88) : vec3(1.);
+  vec3 dark = idle>.5 ? vec3(.16,.04,.16) : vec3(.06,.02,.14);
+  float outer = smoothstep(.05,.45,r);            // further out: thicker warm edges, like the refs
+  float e1 = mix(.58,.40,outer), e2 = e1+.12, e3 = e2+.08, e4 = e3+mix(.05,.12,outer);
+  float st = fract(d*7. - ph);                    // nested stripes, marching every frame
+  vec3 col;
+  if (d < e1) col = st < .5 ? lite : dark;
+  else if (d < e1+.05) col = cc;
+  else if (d < e2) col = bc;
+  else if (d < e3) col = vec3(0.);
+  else if (d < e4) col = rc;
+  else if (d < e4+.07) col = yc;
+  else col = st < .5 ? lite : cc;
+  float sat = idle>.5 ? mix(smoothstep(.16,.36,r), smoothstep(.06,.22,r), gDiscSat) : max(gFull, smoothstep(.03,.13,r)); // idle: striping runs in over the outer ~60%, fading inward
+  float lift = 1.-smoothstep(0.,.12,r);
+  float sti = fract(d*5. - ph);
+  vec3 pale = idle>.5 ? ((sti<.45) ? vec3(.93,.89,1.) : vec3(.36,.26,.40))   // bold light lavender/white strokes on mauve
+                      : ((st<.5) ? mix(vec3(.66,.54,.66),vec3(.74,.64,.74),lift) : mix(vec3(.18,.12,.18),vec3(.26,.20,.26),lift));
+  if (idle>.5 && d < e1) col = (sti<.45) ? vec3(.95,.92,1.) : vec3(.30,.18,.34);
+  col = mix(pale, col, sat*(idle>.5 ? mix((d>e2 && d<e4+.07 ? .75 : .30), 1., gDiscSat) : 1.)); // idle: only thin edge lines carry colour   // idle: light strokes stay visible through the coloured edge striping
+  // rosette of large overlapping circles through the centre (flower-of-life arcs)
+  float NC = N*.5, rho = .30*zoomJ*(idle>.5?.55:1.);
+  float q = r/(2.*rho);
+  if (q < 1.){
+    float off = acos(q), sp = TAU/NC, best = 1e9;
+    for (int s=-1; s<=1; s+=2){
+      float th = a + float(s)*off - tt*.2;
+      float thn = floor(th/sp+.5)*sp;
+      best = min(best, abs(th-thn)*r);            // arc-length distance to nearest circle
+    }
+    float w = (.004 + .004*q)*smoothstep(.3,.5,q);
+    vec3 c1 = idle>.5 ? vec3(.10,.05,.10) : yc, c2 = idle>.5 ? vec3(.10,.05,.10) : rc*.9; // idle: faint dark arcs only
+    col = mix(col, c1, step(best, w*(idle>.5?.3:1.)));
+    col = mix(col, c2, step(best, w*.45));
+  }
+  if (idle>.5){ // ring of dark dots near the centre
+    float dn = 18., ang = fract((a + tt*.5)/TAU*dn) - .5;
+    vec2 q2 = vec2(r - .075, ang*r*TAU/dn);
+    col = mix(col, vec3(.05,.02,.06), 1.-smoothstep(.007,.010,length(q2)));
+    col = mix(col, mix(vec3(.62,.52,.64),vec3(.50,.40,.52),r/.06), (1.-smoothstep(.055,.062,r))); // pale mauve inner core
+  }
+  float cr = .028*zoomJ;  // soft mauve core
+  col = mix(col, mix(vec3(.58,.48,.60), vec3(.44,.35,.46), r/cr), 1.-smoothstep(cr*.8, cr, r));
+  return col;
+}
+vec3 mandalaSS(vec2 uv, float tt, float k, float age, float zoomJ, float idle, float sc){
+  vec2 px = vec2(1./res.y)*sc; vec3 c = vec3(0.);
+  c += mandalaMid(uv + px*vec2(-.25,-.25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2( .25,-.25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2(-.25, .25), tt,k,age,zoomJ,idle);
+  c += mandalaMid(uv + px*vec2( .25, .25), tt,k,age,zoomJ,idle);
+  return c*.25;                                    // 4x rotated-grid supersample: crisp strokes, no aliasing grain
+}
+
+// ---- PETALS: log-polar tiling, alternate rings offset by half a petal, teardrop SDF per cell, hard bands edge->spine
+float bandAA(float d, float e, float w){ return smoothstep(e-w, e+w, d); }
+/* v2h petals: flame/arrowhead petals whose POINT AIMS AT THE CENTRE, spaced out on a bright royal-blue field.
+   Bands are nested shells of the flame from the hot point outward: white/pale-cyan -> yellow -> orange -> red -> dark-red rim.
+   Soft edges (wide smoothstep) plus an analytic glow on the hot point. */
+vec3 petals(vec2 uv, float zoom, float rot, float pal, float NP){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*1.9 - zoom;
+  float v = (a + rot)/TAU*NP;
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0.;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float y = (u - ii - .08)/.92;            /* 0 = point (inner), 1 = rounded outer end */
+    float x0 = fract(v + .5*mod(ii,2.)) - .5;
+    float yc = clamp(y,0.,1.);
+    float w = .88*pow(yc,.80)*sqrt(max(1.-yc*yc,0.));   /* max half-width ~.30 of the cell -> blue gaps */
+    for (int dx=-1; dx<=1; dx++){
+      float x = x0 - float(dx);
+      float e = 1. - abs(x)/max(w,1e-3);       /* 1 on axis, 0 on edge */
+      float inside = (y>0. && y<1.) ? e : -1.;
+      float fwp = fwidth(u)*2.2 + .02;
+      float c = smoothstep(-fwp*1.5, fwp*2.5, inside*w);     /* soft edge */
+      if (c > cov*.5 && inside > -.6) { float qq = .62*yc + .38*(1.-clamp(e,0.,1.)); if (c >= cov) q = qq; cov = max(cov, c); }
+      float dp = length(vec2(x*2.6, (y-.10)*1.3));
+      glow += exp(-dp*dp*9.);
+    }
+  }
+  /* band colours along q (0 hot point -> 1 rim) */
+  vec3 B[5] = vec3[5](vec3(.92,1.,1.), vec3(1.,.92,.15), vec3(1.,.52,.02), vec3(.92,.08,.02), vec3(.38,0.,.02));
+  float E[5] = float[5](0., .22, .38, .56, .80);
+  vec3 pc = B[0];
+  for (int i=1;i<5;i++) pc = mix(pc, B[i], smoothstep(E[i]-.06, E[i]+.06, q));
+  vec3 blue = vec3(.05,.16,.95);
+  if (pal != 0.) { pc = mix(pc, cyc(.40 + .5*q + pal), .55); blue = cyc(.14 + pal)*.9 + .03; }
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += vec3(1.,.95,.85) * .45*min(glow,1.5) * (.35 + .65*cov);   /* bloom on the hot points */
+  return col;
+}
+/* v2i build petals: half-size flames, ~36/ring, tighter log-polar rings (denser near the centre), navy near the core,
+   white/pale-cyan hot point -> yellow, heavier blur + glow, cyan chromatic fringe on one side of each petal edge. */
+vec3 petalsI(vec2 uv, float zoom, float rot, float NP){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*2.5 - zoom;
+  float v = (a + rot)/TAU*NP;
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0.;
+  float fwp = fwidth(u)*3.2 + .035;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float y = (u - ii - .08)/.92;
+    float x0 = fract(v + .5*mod(ii,2.)) - .5;
+    float yc = clamp(y,0.,1.);
+    float w = .88*pow(yc,.80)*sqrt(max(1.-yc*yc,0.));
+    for (int dx=-1; dx<=1; dx++){
+      float x = x0 - float(dx);
+      float e = 1. - abs(x)/max(w,1e-3);
+      float inside = (y>0. && y<1.) ? e : -1.;
+      float sd = inside*w;
+      float c = smoothstep(-fwp*2.2, fwp*3.0, sd);
+      if (c > cov*.5 && inside > -.6) { float qq = .62*yc + .38*(1.-clamp(e,0.,1.)); if (c >= cov) q = qq; cov = max(cov, c); }
+      float dp = length(vec2(x*3.2, (y-.14)*1.6));
+      glow += exp(-dp*dp*16.);
+      if (y>0. && y<1.) fr += step(0., x) * exp(-(sd+.006)*(sd+.006)/(fwp*fwp*.5));   /* fringe only on the +x side */
+    }
+  }
+  vec3 B[5] = vec3[5](vec3(.94,1.,1.), vec3(1.,.93,.2), vec3(1.,.52,.02), vec3(.92,.08,.02), vec3(.38,0.,.02));
+  float E[5] = float[5](0., .26, .40, .57, .80);
+  vec3 pc = B[0];
+  for (int i=1;i<5;i++) pc = mix(pc, B[i], smoothstep(E[i]-.08, E[i]+.08, q));
+  vec3 blue = mix(vec3(.02,.03,.30), vec3(.05,.16,.95), smoothstep(.05, .26, r));   /* darker navy near the core */
+  vec3 col = mix(blue*.85, pc*.62, clamp(cov,0.,1.));               /* dim the body; hot points/fringe stay white */
+  col += vec3(.80,.95,1.) * .85*min(glow,1.2);   /* white/pale-cyan bloom on the hot points */
+  col += vec3(.20,.70,1.) * .45*min(fr,1.);                         /* chromatic fringe */
+  return col;
+}
+/* v2j petals (build + idle only): ~28/ring, bigger, on crossing spiral arcs (alternate rings sheared opposite ways),
+   hashed size/angle/brightness per petal, hot blob/V at the inner point only, orange-red body, dark-red outer end,
+   cyan/white streaks in the gaps, deep darks hugging each petal, one-side cyan fringe. mode 0 = fire (build), 1 = idle stripes. */
+vec3 petalsJ(vec2 uv, float zoom, float rot, float NP, float mode){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*1.92 - zoom;
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0., dk = 0., bri = 1., stk = 0.;
+  float fwp = fwidth(u)*3.0 + .03;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float sh = mod(ii,2.) < 1. ? .32 : -.32;
+    float vv = (a + rot)/TAU*NP + .5*mod(ii,2.) + sh*(u - ii);
+    float cx = floor(vv), x0 = fract(vv) - .5;
+    float y = (u - ii - .08)/.92;
+    float yc = clamp(y,0.,1.);
+    if (j==0) stk = exp(-pow((.5-abs(x0))/.035,2.)) * step(.55, h21(vec2(cx + (x0>0.?1.:0.), ii*7.31))) * smoothstep(.0,.35,y)*(1.-smoothstep(.55,1.,y));
+    for (int dx=-1; dx<=1; dx++){
+      vec2 id = vec2(cx + float(dx), ii);
+      float h1v = h21(id), h2v = h21(id+17.3), h3v = h21(id+41.9);
+      float sc = .80 + .38*h1v;
+      float x = x0 - float(dx) - (h2v-.5)*.16;
+      float w = .86*sc*pow(yc,.80)*sqrt(max(1.-yc*yc,0.));
+      float e = 1. - abs(x)/max(w,1e-3);
+      float inside = (y>0. && y<1.) ? e : -1.;
+      float sd = inside*w;
+      float c = smoothstep(-fwp*2., fwp*2.6, sd);
+      if (c > cov*.5 && inside > -.6) { float qq = .85*yc + .55*(1.-clamp(e,0.,1.)); if (c >= cov) { q = qq; bri = .72 + .5*h3v; } cov = max(cov, c); }
+      float dp = length(vec2(x*3.4/sc, (y-.05)*2.4));
+      glow += exp(-dp*dp*11.) * (.6 + .6*h3v);
+      if (y>0. && y<1.) { fr += step(0., x) * exp(-(sd+.006)*(sd+.006)/(fwp*fwp*.5));
+                          dk = max(dk, exp(-pow(min(sd,0.)/.05,2.)) * step(sd, 0.)); }
+    }
+  }
+  vec3 pc, blue;
+  if (mode < .5){
+    vec3 B[5] = vec3[5](vec3(.88,1.,1.), vec3(1.,.86,.18), vec3(1.,.42,.02), vec3(.82,.05,.02), vec3(.26,0.,.02));
+    float E[5] = float[5](0., .10, .22, .46, .76);
+    pc = B[0];
+    for (int i=1;i<5;i++) pc = mix(pc, B[i], smoothstep(E[i]-.07, E[i]+.07, q));
+    pc *= 1.25*bri;
+    blue = mix(vec3(.01,.02,.22), vec3(.05,.17,.98), smoothstep(.06, .30, r));
+    blue *= .75 + .25*h21(floor(vec2(a*6., u*2.)));
+  } else {                                                  /* idle: nested white / black-purple V stripes */
+    float st = smoothstep(.40, .60, abs(fract(q*4.2) - .5)*2.);
+    pc = mix(vec3(.10,.03,.16), vec3(.95,.92,1.), st) * (.75 + .3*bri);
+    blue = vec3(.06,.02,.10);
+  }
+  blue *= 1. - .60*dk;                                       /* deep darks hugging each petal */
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += (mode < .5 ? vec3(.80,.95,1.) : vec3(.9,.9,1.)) * 1.25*min(glow,1.2);
+  col += vec3(.20,.70,1.) * .45*min(fr,1.);
+  col += vec3(.45,.85,1.) * .55*stk*(1.-cov);                /* cyan/white streaks in the gaps */
+  return col;
+}
+#define PCL 1.27
+#define IDS 5.5
+#define DIPB .24
+#define PEX 3.6
+#define LGAIN .18
+#define LPK 2.24
+#define LDEL .12
+#define HTR .38
+#define GLL .70
+vec3 petalsL(vec2 uv, float zoom, float rot, float NP, float mode){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*2.55 - zoom;               /* shorter flames: length ~1.5x width */
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0., dk = 0., bri = 1., stk = 0.;
+  float fwp = fwidth(u)*3.0 + .03;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float sh = mod(ii,2.) < 1. ? .32 : -.32;
+    float vv = (a + rot)/TAU*NP + .5*mod(ii,2.) + sh*(u - ii);
+    float cx = floor(vv), x0 = fract(vv) - .5;
+    float y = (u - ii - .08)/.92;
+    float yc = clamp(y,0.,1.);
+    if (j==0) stk = exp(-pow((.5-abs(x0))/.035,2.)) * step(.55, h21(vec2(cx + (x0>0.?1.:0.), ii*7.31))) * smoothstep(.0,.35,y)*(1.-smoothstep(.55,1.,y));
+    for (int dx=-1; dx<=1; dx++){
+      vec2 id = vec2(cx + float(dx), ii);
+      float h1v = h21(id), h2v = h21(id+17.3), h3v = h21(id+41.9);
+      float sc = .66 + .62*h1v;                 /* irregular sizes -> irregular blue gaps */
+      float x = x0 - float(dx) - (h2v-.5)*.22;
+      float w = .64*sc*pow(yc,.55)*sqrt(max(1.-yc*yc,0.));   /* rounded teardrop, blunter point */
+      float e = 1. - abs(x)/max(w,1e-3);
+      float inside = (y>0. && y<1.) ? e : -1.;
+      float sd = inside*w;
+      float c = smoothstep(-fwp*2.8, fwp*3.2, sd);       /* blurred edges */
+      if (c > cov*.5 && inside > -.6) { float qq = .85*yc + .55*(1.-clamp(e,0.,1.)); if (c >= cov) { q = qq; bri = .72 + .5*h3v; } cov = max(cov, c); }
+      float dp = length(vec2(x*2.4/sc, (y-.14)*1.9));
+      glow += exp(-dp*dp*16.) * (.6 + .5*h3v);
+      if (y>0. && y<1.) { fr += step(0., x) * exp(-(sd+.006)*(sd+.006)/(fwp*fwp*.5));
+                          dk = max(dk, exp(-pow(min(sd,0.)/.05,2.)) * step(sd, 0.)); }
+    }
+  }
+  vec3 pc, blue;
+  if (mode < .5){
+    vec3 B[6] = vec3[6](vec3(.92,1.,1.), vec3(.70,.95,1.), vec3(1.,.88,.28), vec3(1.,.40,.02), vec3(.80,.07,.02), vec3(.32,0.,.02));
+    float E[6] = float[6](0., .22, .32, .42, .68, .88);
+    pc = B[0];
+    for (int i=1;i<6;i++) pc = mix(pc, B[i], smoothstep(E[i]-.06, E[i]+.06, q));
+    pc *= PCL*bri;
+    blue = mix(vec3(.03,.07,.42), vec3(.03,.11,.74), smoothstep(.05, .14, r));
+  } else {                                                  /* idle: nested white / black-purple V stripes */
+    float st = smoothstep(.40, .60, abs(fract(q*4.2) - .5)*2.);
+    pc = mix(vec3(.10,.03,.16), vec3(.95,.92,1.), st) * (.75 + .3*bri);
+    blue = vec3(.06,.02,.10);
+  }
+  blue *= 1. - .12*dk;                                       /* deep darks hugging each petal */
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += vec3(.85,.97,1.) * GLL*min(glow,1.2)*(.3+.7*cov);
+  col += vec3(.20,.70,1.) * .30*min(fr,1.);
+  col += vec3(.45,.85,1.) * .40*stk*(1.-cov);                /* cyan/white streaks in the gaps */
+  return col;
+}
+#define KSM 3.0
+#define KWM .62
+vec3 petalsM(vec2 uv, float zoom, float rot, float NP, float mode){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*KSM - zoom;               /* v2m: shorter, wider arrowheads */
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0., dk = 0., bri = 1., stk = 0.;
+  float fwp = fwidth(u)*3.0 + .03;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float sh = mod(ii,2.) < 1. ? 0.140 : -0.140;
+    float vv = (a + rot*(mod(ii,2.) < 1. ? 1. : -1.) + 0.000*sSweep.y*(mod(ii,2.) < 1. ? 1. : -1.))/TAU*NP + .5*mod(ii,2.) + sh*(u - ii);   /* v5s: two counter-rotating crossing spiral families */
+    float cx = floor(vv), x0 = fract(vv) - .5;
+    if (j==0) stk = exp(-pow((.5-abs(x0))/.035,2.)) * step(.50, h21(vec2(cx + (x0>0.?1.:0.), ii*7.31))) * smoothstep(.0,.35,u-ii)*(1.-smoothstep(.55,1.,u-ii));
+    for (int dx=-1; dx<=1; dx++){
+      vec2 id = vec2(cx + float(dx), ii);
+      float h1v = h21(id), h2v = h21(id+17.3), h3v = h21(id+41.9);
+      float sc = .80 + .40*h1v;
+      float x = x0 - float(dx) - (h2v-.5)*.30;
+      float y = (u - ii - .04 - (h21(id+63.1)-.5)*.16)/.96;   /* radial jitter breaks tidy spirals */
+      float yc = clamp(y,0.,1.);
+      float w = KWM*sc*pow(yc,.80)*sqrt(max(1.-pow(yc,6.),0.));   /* arrowhead: point at centre, wide base, blunt back */
+      float e = 1. - abs(x)/max(w,1e-3);
+      float inside = (y>0. && y<1.) ? e : -1.;
+      float sd = inside*w;
+      float c = smoothstep(-fwp*2.8, fwp*3.2, sd);       /* blurred edges */
+      if (c > cov*.5 && inside > -.6) { float qq = .85*yc + .55*(1.-clamp(e,0.,1.)); if (c >= cov) { q = qq; bri = .72 + .5*h3v; } cov = max(cov, c); }
+      float dp = length(vec2(x*2.0/sc, (y-.15)*1.9));
+      glow += exp(-dp*dp*7.) * (.6 + .5*h3v);
+      if (y>0. && y<1.) { fr += step(0., x) * exp(-(sd+.006)*(sd+.006)/(fwp*fwp*.5));
+                          dk = max(dk, exp(-pow(min(sd,0.)/.05,2.)) * step(sd, 0.)); }
+    }
+  }
+  vec3 pc, blue;
+  if (mode < .5){
+    vec3 B[6] = vec3[6](vec3(.92,1.,1.), vec3(.70,.95,1.), vec3(1.,.88,.28), vec3(1.,.40,.02), vec3(.80,.07,.02), vec3(.32,0.,.02));
+    float E[6] = float[6](0., .22, .32, .42, .68, .88);
+    pc = B[0];
+    for (int i=1;i<6;i++) pc = mix(pc, B[i], smoothstep(E[i]-.06, E[i]+.06, q));
+    pc *= PCL*bri;
+    blue = mix(vec3(.03,.06,.36), vec3(.03,.09,.63), smoothstep(.05, .14, r));   /* ~15% darker */
+    vec2 nq = vec2(a*3.2, u*1.3); vec2 ni = floor(nq), nf = fract(nq); nf = nf*nf*(3.-2.*nf);
+    float vn = mix(mix(h21(ni), h21(ni+vec2(1,0)), nf.x), mix(h21(ni+vec2(0,1)), h21(ni+vec2(1,1)), nf.x), nf.y);
+    blue *= (.72 + .56*vn) * gBK;                              /* mottling + f380-395 darkening */
+    pc *= mix(1., .35 + .65*smoothstep(.10, .34, r), gIK);     /* only outer flames stay bright when dark */
+  } else {                                                  /* idle: nested white / black-purple V stripes */
+    float st = smoothstep(.40, .60, abs(fract(q*4.2) - .5)*2.);
+    pc = mix(vec3(.10,.03,.16), vec3(.95,.92,1.), st) * (.75 + .3*bri);
+    blue = vec3(.06,.02,.10);
+  }
+  blue *= 1. - .45*dk;                                       /* deep darks hugging each petal */
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += vec3(.85,.97,1.) * GLL*min(glow,1.2)*(.3+.7*cov) * mix(1., .25 + .75*smoothstep(.10, .34, r), gIK);
+  col += vec3(.20,.70,1.) * .30*min(fr,1.);
+  col += vec3(.45,.85,1.) * .40*stk*(1.-cov) * (.4 + .6*gBK);                /* cyan/white streaks in the gaps */
+  return col;
+}
+#define KWN 0.760
+#define KSO 2.400
+#define NPO 26.
+#define NDN 0.300
+float gCY = 0., gPH = 0., gCVa = 0., gBF = 0., gSDa = 0., gSDn = 0., gTL = 0., gWV = 0., gPRa = 0.;
+vec3 cycT(float ph){
+  vec3 P[8] = vec3[8](vec3(.05,.17,.55), vec3(.09,0.,.14), vec3(.45,.04,.04), vec3(.80,.19,.03), vec3(.93,.49,.16), vec3(.83,.78,.50), vec3(.41,.67,.83), vec3(.05,.17,.55));   /* v5s: palette sampled from the ref corner cycle */
+  float f = fract(ph)*7.; int i = int(floor(f)); float k = smoothstep(0.,1.,fract(f));
+  return mix(P[i], P[i+1], k);
+}
+vec3 petalsN(vec2 uv, float zoom, float rot, float NP, float mode){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*KSO - zoom;                /* v2o: ~half the ring density */               /* v2m: shorter, wider arrowheads */
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0., frR = 0., dk = 0., bri = 1., stk = 0., sdB = -9., sdS = -9.;
+  float fwp = fwidth(u)*3.0 + .03;
+  /* v5s: v4d cell; at f370 the warm part is an open one-sided V (outer edges only, tapering arms) cupping a royal-blue wedge; f390 = v4d */
+  float uL = (0.400 > .001 ? (pow((r + 0.0000)/0.250, 0.400) - 1.)/0.400 + log(0.250) : log(r + 0.0000))*mix(2.360, mix(2.000, 1.400, smoothstep(0.300, 1.400, sSweep.y)), gBF)*(1. - 0.090*gIK/.05)*gFN*(1. + 0.300*gWV*(1. - gLD)*(1. - smoothstep(.15, .45, r))) - zoom;   /* v5s: finer centre weave 0-2 s */   /* v5s: flatter radial growth */
+  float vA = (a + rot)/TAU*mix(26.00, mix(32.000, 24.000, smoothstep(0.300, 1.400, sSweep.y)), gBF)*gFN*(1. + 0.300*gWV*(1. - gLD));   /* v5s: weave factor held constant through 0-2 s (a gEA-ramped factor slid the cells -> extra MAD) */   /* v5s: finer centre weave 0-2 s */   /* v5s: fewer, longer build petals */
+  float pp = vA + 0.860*uL, mm = vA - 0.860*uL;
+  { float cv = 0.070*gLD*gLate; float pp0 = pp; pp += cv*sin(mm*6.2832); mm += cv*sin(pp0*6.2832); }   /* v5s: curved (scale-like) late cells */
+  vec2 id = vec2(floor(pp), floor(mm));
+  float dp = fract(pp) - .5, dm = fract(mm) - .5;
+  float lu = .5*(dp - dm), lv = .5*(dp + dm);
+  float h1v = h21(id), h2v = h21(id+17.3), h3v = h21(id+41.9);
+  float jk = mix(gIK/.05*(1. - 1.000), 0.450, gBF);   /* v5s: f390 uses the open one-sided V too */
+  float hw = .5 - 0.000;
+  float sd = hw - (abs(lu) + abs(lv));
+  gSDa += sd; gSDn += 1.; gPRa += mod(id.x + id.y, 2.);
+  float fw = fwidth(uL)*0.860*2.00 + .004;
+  float cellC = smoothstep(-fw, fw, sd);
+  float rcore = smoothstep(0.050, 0.150, r);
+  float cb = 0.160 + 0.000*smoothstep(.15, .50, r) + -0.100*jk + 0.100*(1. - rcore) + (h1v - .5)*0.080*(1. + jk);
+  float w370 = 0.375*(1. + 0.38*gIK/.05)*(1. - 0.550*pow(abs(lv)/hw, 1.40)) - 0.100*(1. - rcore) - (h1v - .5)*0.080;   /* fat at the tip, tapering arms */
+  float wW = mix(w370, hw - cb, jk);
+  float cbE = hw - wW;
+  float wv = lu + abs(lv) - cbE;                          /* = v4d split at f390 */
+  cov = smoothstep(-fw*(1. + 1.50*(1. - jk)), fw, wv) * cellC;
+  bri = (1. - 0.900*(1. - smoothstep(0., 0.160*(1. + 0.50*gIK/.05), sd))*(1. - jk))*(.85 + .3*h3v)*(1. + (h2v - .5)*.30*jk) * mix(1., mix(0.550, 1., rcore), 1. - gIK/.05);   /* dimmer core cells at f370 */
+  float da = wv / max(wW, .05);   /* depth across the chevron: 0 at the blue/warm split, 1 at the outer edge */
+  float tipS = 0.080*(1. + (h2v - .5)*.30*jk + 0.200*jk + 0.000*(1. - jk)) * mix(exp(-pow(lv/0.200, 2.)), 1., jk);   /* white only near the V tip at f370 */
+  q = da < tipS ? .05*da/tipS : mix(0.250, 1.150 - 0.100*jk, pow(clamp((da - tipS)/max(1. - tipS, .05), 0., 1.), 1.80));
+  { float od = hw - (lu + abs(lv));                     /* f370: colour runs along the arm from the outer tip */
+    float ta = abs(lv)/hw;
+    float tw0 = 0.115*(1. - 0.90*gIK/.05)*exp(-pow(ta/0.200, 2.)) + 0.000;   /* v5s: colour runs ACROSS the arm (ref): white/yellow on the inner edge near the vertex, orange, red, dark at the outer edge */
+    float q370 = da < tw0 ? .05*da/tw0 : mix(0.185, 0.950, pow(clamp((da - tw0)/max(1. - tw0, .05), 0., 1.), 1.00));
+    float tb = ta; q370 -= 0.000 + 0.045*gIK/.05;   /* v5s: ramp shift (f390 toward yellow) */
+    q370 = max(q370, 0.000*(1. - smoothstep(0., 0.050, od))*smoothstep(0.130*.5, 0.130*1.5, ta));   /* thin red rim on the outside of the arms */
+    q370 += 0.300*smoothstep(0.550, 1., tb);                                    /* arm ends darken to deep red/purple */
+    q = mix(q370, q, jk); }
+  float rimd = min(sd, wv);
+  q = max(q, 0.000*(1. - smoothstep(0., 0.030, rimd))*smoothstep(tipS, tipS + .15, da));
+  float dpg = length(vec2(lv*4.00, (lu - mix(cbE + 0.050, cbE + .06, jk))*4.00));
+  glow = exp(-dpg*dpg*20.00*1.50) * (.6 + .5*h3v) * cellC * mix(0.800, 0.000, gIK/.05);   /* v5s: softer smaller white blob */
+  stk = 0.800*exp(-pow((wv + 0.0100)/0.0300, 2.))*step(wv, 0.)*exp(-pow(lv/0.120, 2.))*cellC
+      + 1.800*exp(-pow(abs(wv)/(0.040*mix(2.30, 1.20, gIK/.05)), 2.))*step(wv, 0.)*exp(-pow(lv/(0.100*2.60), 2.))*cellC;   /* v5s: wider soft cyan halo on the blue side of the tip */   /* cyan fringe only next to the white tip */
+  dk = exp(-pow(sd/0.030, 2.));
+  sdB = 1.; sdS = -9.;
+  vec3 pc, blue;
+  if (mode < .5){
+    vec3 B[6] = vec3[6](vec3(1.,1.,.95), vec3(1.,.97,.82), vec3(1.,.82,.05), vec3(1.,0.340,0.), vec3(.86,.05,0.), vec3(.50,.04,.42));   /* v5s: rim fades red -> purple into the blue */   /* v2o: fully saturated */
+    float E[6] = float[6](0., .09, .22, .335, .545, .87);   /* v5s: v2o ramp */
+    pc = B[0];
+    for (int i=1;i<6;i++) { float Ei = E[i] + (i<=2 ? 0.000 : i==3 ? -0.055 : -0.010)*gIK/.05; pc = mix(pc, B[i], smoothstep(Ei-0.015, Ei+0.015, q)); }   /* v5s: stepped ramp */
+    pc = mix(vec3(dot(pc, vec3(.2126,.7152,.0722))), pc, 1.070);   /* v5s: sat pre-lift */
+    pc *= PCL*bri*mix(1., 0.580, smoothstep(.05, .25, q))*(1. - 0.150*gIK/.05);   /* v5s: cell brightness, white tips kept */
+    blue = mix(vec3(.02,.04,.30), vec3(.01,.06,.62), smoothstep(.05, .14, r));   /* deeper royal blue */   /* ~15% darker */
+    vec2 nq = vec2(a*3.2, u*1.3); vec2 ni = floor(nq), nf = fract(nq); nf = nf*nf*(3.-2.*nf);
+    float vn = mix(mix(h21(ni), h21(ni+vec2(1,0)), nf.x), mix(h21(ni+vec2(0,1)), h21(ni+vec2(1,1)), nf.x), nf.y);
+    blue *= (.64 + .74*vn) * gBK * 0.800 * 1.000;   /* v5s: lighter blue field */   /* v5s: deeper royal-blue halves */                              /* mottling + f380-395 darkening */
+    pc *= mix(1., .35 + .65*smoothstep(.10, .34, r), gIK);     /* only outer flames stay bright when dark */
+  } else {                                                  /* idle: nested white / black-purple V stripes */
+    float st = smoothstep(.40, .60, abs(fract(q*4.2) - .5)*2.);
+    pc = mix(vec3(.10,.03,.16), vec3(.95,.92,1.), st) * (.75 + .3*bri);
+    blue = vec3(.06,.02,.10);
+  }
+  blue *= 1. - .45*dk;                                       /* deep darks hugging each petal */
+  blue = mix(blue, clamp(blue*mix(1.3, 1.25, gLD) + mix(vec3(.0,.04,.2), vec3(.0,.03,.12), gLD), 0., 1.), gEA);
+  blue *= 1. - (gEA > 0. ? 0.200*(1. - pow(gEA, 0.450)) : 0.)*(1. - gLD);   /* v5s: darker blue gaps toward 1-2 s */
+  blue = mix(blue, vec3(.02,.02,.16)*(.5 + h2v), (gEA > 0. ? min(1., pow(gEA, 0.450)*3.000) : 0.)*(1. - gLD)*1.000*smoothstep(0.550, 0.550 + .06, h1v));   /* v5s: a few black-red cells in the blue gaps */   /* v5s: lighter blue field early */
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += vec3(1.,.97,.85) * 0.50*min(glow,1.2)*(.3+.7*cov) * mix(1., .25 + .75*smoothstep(.10, .34, r), gIK);   /* v2p: bigger white hot tips */
+  col += vec3(.10,.80,1.) * 0.12*min(fr,1.)*(1.-.8*cov) + vec3(1.,.08,.02)*0.00*min(frR,1.)*(1.-.8*cov);   /* thin edge-only fringe */   /* light chromatic smear: cyan one side, red the other */
+  float sep = exp(-pow((sdB - sdS)/(fwp*3.2), 2.)) * smoothstep(-fwp*4., fwp, sdS);   /* thin dark streak where neighbours overlap */
+  col = mix(col, vec3(.03,.05,.22), .22*sep);   /* v2p: no hard outline strokes */
+  col = mix(col, vec3(.40,.92,1.)*(.55 + .45*gBK), clamp(stk, 0., 1.)*(1.-cov));   /* v5s: cyan band on the blue side of the chevron + tip streaks */                /* cyan/white streaks in the gaps */
+  col *= mix(1., 0.550, gLD*smoothstep(gSEW*1.000, gSEW*3.000, sd));   /* v5s: dark cell centres (7-10 s) */
+  col = mix(col, gINT*(.30 + .95*dot(col, vec3(.2126,.7152,.0722))), gITa*gEA*(gLD*gLate > .5 ? smoothstep(gSEW*1.000, gSEW*3.000, sd) : 1.));   /* v5s: cell interiors take the complement of the seam colour */
+  col = mix(col, gSEC, (gEA > 0. ? pow(gEA, 0.400) : 0.)*exp(-pow(sd/(gSEW*mix(1.600, 1.000, smoothstep(0.450, 0.600, gEA))), 2.))*1.000);   /* v5s: v4p outline width in 0-1 s, v4r's wider one in 1-2 s */   /* v5s: wider early cyan outline */
+  col = mix(col, vec3(1.), (gEA > 0. ? pow(gEA, 0.400) : 0.)*exp(-pow(sd/(gSEW*0.450), 2.))*gWCa);   /* v5s: white core on the cyan outline */   /* v5s: white/cyan seams along the crossing bands */
+  col = mix(col, col*0.350 + vec3(.55,.52,.68), gEA*(1. - smoothstep(.03, .22, r))*0.000);   /* v5s: pale lilac wash round the core */
+  col = mix(col, vec3(1.,.62,.12)*(.45 + .9*dot(col, vec3(.2126,.7152,.0722))), gEA*gEA*smoothstep(.28, .56, r)*0.120);   /* v5s: warm corner plateau at t=0 */
+  col = mix(col, col*col*(3. - 2.*col), gEA*mix(1.300, 1.000, gLD));   /* v5s: contrast */
+  if (gEA > 0.) col.g = min(1., col.g + (gEA > 0. ? min(1., pow(gEA, 0.450)*2.000) : 0.)*(1. - gLD)*0.360*max(col.r - col.g - 0.100, 0.)*(1. - col.b));   /* v5s: red cells -> orange (ref has more orange/yellow, less red) */
+  if (gEA > 0.) col = mix(col, vec3(dot(col, vec3(.2126,.7152,.0722)))*vec3(.5,1.,1.15), (0.350*gEA + 0.360*(1. - gEA))*(1. - gLD)*smoothstep(.1, .5, col.r - col.b));   /* v5s: warm cells -> pale cyan-white (ref 0-2 s is cyan/blue/white) */
+  if (gEA > 0.) col.g = mix(col.g, max(col.g, col.b*0.650), gEA*(1. - gLD)*0.000*smoothstep(0.550, .95, col.b)*(1. - col.r));   /* v5s: bright blue -> cyan */
+  if (gEA > 0.) { float eE = pow(gEA, 0.450); col = mix(vec3(dot(col, vec3(.2126,.7152,.0722))), col, 1. + (0.900 + 3.000*(1. - eE))*eE*(1. - gLD)*(1. - smoothstep(.45, .75, col.g))); col *= 1. - 0.500*eE*(1. - eE)*(1. - gLD); col *= 1. - 0.600*gEA*(1. - gLD)*(1. - smoothstep(0.020, 0.090, r)); }   /* v5s: saturate, darken 1-2 s, dark hub core */
+  if (gEA > 0. || gTL > 0.) { float lt = (gEA > 0. ? 1. - pow(gEA, 0.450) : gTL)*(1. - gLD);   /* v5s: 1-2 s grade carried into the build start and faded (f19/20 entry) */
+    col = mix(col, vec3(.03,.16,.85)*(.35 + .9*dot(col, vec3(.2126,.7152,.0722))), 0.450*lt*smoothstep(.05, .35, col.r - col.b)*smoothstep(.2, .5, col.g));   /* v5s: 1-2 s orange cells -> blue, as the ref drifts blue */
+    col.r = mix(col.r, col.r*0.600, lt*smoothstep(.1, .4, col.b - col.r)); col.g = mix(col.g, col.g*0.800, lt*smoothstep(.1, .4, col.b - col.r));
+    col = mix(col, vec3(.03,.16,.85)*(.35 + .9*dot(col, vec3(.2126,.7152,.0722))), 0.300*lt*smoothstep(.05, .3, col.r - col.b)*(1. - smoothstep(.2, .45, col.g))); }   /* v5s: 1-2 s cyan -> blue */
+  if (gEA > 0.) { float eK = pow(gEA, 0.450); col.g *= 1. - 0.070*eK*(1. - gLD)*smoothstep(.05, .3, col.b - col.r)*smoothstep(.5, .8, col.g); col *= 1. + 0.200*(1. - eK)*(1. - gLD); }   /* v5s: 0-1 s cyan -> blue; lift 1-2 s */
+  if (gEA > 0. || gTL > 0.) { float ltD = (gEA > 0. ? 1. - pow(gEA, 0.450) : gTL)*(1. - gLD); float vD = max(col.r, max(col.g, col.b)); col *= 1. - 0.980*ltD*(1. - smoothstep(0.220, 0.780, vD)); }   /* v5s: darken low-value gaps toward 1-2 s */
+  col *= 1. - 0.080*(gEA > 0. ? pow(gEA, 0.450) : 0.)*(1. - gLD);
+  col = pow(max(col, 0.), vec3(1. - 0.150*(1. - gLD)*smoothstep(0., .30, sSweep.y)*(1. - smoothstep(1.20, 2.00, sSweep.y))));   /* v5s: 2-3 s luma lift (63 -> ~73) */   /* v5s: ref 0-1 s luma ~115 */
+  gCVa += clamp(cov,0.,1.);
+  return col;
+}
+vec3 petalsSN(vec2 uv, float zoom, float rot, float NP){      /* v5s: small round (isotropic) blur */
+  const float RB = 0.0020, RB2 = 0.0026; float RBe = 0.0020*(1. - 0.800*gEA)*(1. + 2.200*gLD*gLate), RB2e = 0.0026*(1. - 0.800*gEA)*(1. + 2.200*gLD*gLate);   /* v5s: crisper early seams (const path kept for the build: bit-identical) */
+  gCVa = 0.;
+  vec3 c0 = petalsN(uv + (gEA > 0. ? RBe*vec2(1.,0.) : RB*vec2(1.,0.)), zoom, rot, NP, 0.);
+  vec3 c1 = petalsN(uv + (gEA > 0. ? RBe*vec2(-.5,.866) : RB*vec2(-.5,.866)), zoom, rot, NP, 0.);
+  vec3 c2 = petalsN(uv + (gEA > 0. ? RBe*vec2(-.5,-.866) : RB*vec2(-.5,-.866)), zoom, rot, NP, 0.);
+  vec3 c3 = petalsN(uv + (gEA > 0. ? RB2e*vec2(-1.,0.) : RB2*vec2(-1.,0.)), zoom, rot, NP, 0.);
+  vec3 c4 = petalsN(uv + (gEA > 0. ? RB2e*vec2(.5,.866) : RB2*vec2(.5,.866)), zoom, rot, NP, 0.);
+  vec3 c5 = petalsN(uv + (gEA > 0. ? RB2e*vec2(.5,-.866) : RB2*vec2(.5,-.866)), zoom, rot, NP, 0.);
+  gCVa *= .16667;
+  vec3 cc = (c0 + c1 + c2 + c3 + c4 + c5)*.16667*(1. + 0.240*gIK/.05 + 0.100*exp(-pow((sSweep.y - 1.750)/0.100, 2.)));
+  return cc/max(1., max(cc.r, max(cc.g, cc.b)));   /* hue-preserving */   /* v5s: keep f390-f417 luma with the open-V cells */
+}
+vec3 petalsSM(vec2 uv, float zoom, float rot, float NP){
+  vec3 c0 = petalsM(uv, zoom, rot, NP, 0.);
+  vec3 c1 = petalsM(uv, zoom - .06, rot - .02, NP, 0.);
+  vec3 c2 = petalsM(uv*.985, zoom, rot, NP, 0.);
+  return vec3(.58*c0.r + .42*c1.r, .60*c0.g + .22*c1.g + .18*c2.g, .58*c0.b + .42*c2.b);
+}
+vec3 petalsSL(vec2 uv, float zoom, float rot, float NP){
+  vec3 c0 = petalsL(uv, zoom, rot, NP, 0.);
+  vec3 c1 = petalsL(uv, zoom - .06, rot - .02, NP, 0.);
+  vec3 c2 = petalsL(uv*.985, zoom, rot, NP, 0.);
+  return vec3(.58*c0.r + .42*c1.r, .60*c0.g + .22*c1.g + .18*c2.g, .58*c0.b + .42*c2.b);
+}
+/* in-shader smear: 3 taps (now, an earlier zoom/rot step, a radial offset) split across channels = motion smear + chromatic offset */
+vec3 petalsS(vec2 uv, float zoom, float rot, float NP, float mode){
+  vec3 c0 = petalsJ(uv, zoom, rot, NP, mode);
+  vec3 c1 = petalsJ(uv, zoom - .07, rot - .025, NP, mode);
+  vec3 c2 = petalsJ(uv*.982, zoom, rot, NP, mode);
+  return vec3(.58*c0.r + .42*c1.r, .60*c0.g + .22*c1.g + .18*c2.g, .58*c0.b + .42*c2.b);
+}
+/* v2k build petals: short V-chevrons (arrowheads, apex at the centre, V-notched back), length ~1.3x width,
+   bright white/cyan apex -> yellow -> orange body, dark red only on the rim; royal-blue gaps with cyan/white streaks. */
+#define KS 3.0
+#define KW .84
+vec3 petalsK(vec2 uv, float zoom, float rot, float NP){
+  float r = length(uv)+1e-5, a = atan(uv.y,uv.x);
+  float u = log(r)*KS - zoom;
+  float ring = floor(u);
+  float q = 9., cov = 0., glow = 0., fr = 0., dk = 0., bri = 1., stk = 0., rim = 0.;
+  float fwp = fwidth(u)*1.5 + .012;
+  for (int j=1; j>=0; j--){
+    float ii = ring - float(j);
+    float sh = mod(ii,2.) < 1. ? .18 : -.18;
+    float vv = (a + rot)/TAU*NP + .5*mod(ii,2.) + sh*(u - ii);
+    float cx = floor(vv), x0 = fract(vv) - .5;
+    float y = (u - ii - .06)/.94;                       /* 0 apex (inner) -> 1 back */
+    if (j==0) stk = exp(-pow((.5-abs(x0))/.04,2.)) * step(.45, h21(vec2(cx + (x0>0.?1.:0.), ii*7.31))) * smoothstep(.0,.3,y)*(1.-smoothstep(.6,1.,y));
+    for (int dx=-1; dx<=1; dx++){
+      vec2 id = vec2(cx + float(dx), ii);
+      float h1v = h21(id), h2v = h21(id+17.3), h3v = h21(id+41.9);
+      float W = KW*(.85 + .3*h1v);                      /* half-width at the back (cell units) */
+      float x = x0 - float(dx) - (h2v-.5)*.12;
+      float ax = abs(x)/W;                              /* 0 axis -> 1 outer corner */
+      float s1 = (y - ax);                              /* inside the arrowhead sides when > 0 */
+      float s2 = (1. - .15*(1.-ax)) - y;                /* inside the V notch at the back when > 0 */
+      float sd = min(s1, s2)*.5;                  /* approx signed distance (cell units) */
+      sd = (y > -.2 && y < 1.2) ? sd : -1.;
+      float c = smoothstep(-fwp*1.6, fwp*2.2, sd);
+      if (c > cov*.5 && sd > -.3) {
+        float e = clamp(sd/.07, 0., 1.);
+        float qq = .80*clamp(y,0.,1.);
+        if (c >= cov) { q = qq; rim = 1.-e; bri = .85 + .3*h3v; }
+        cov = max(cov, c); }
+      float dp = length(vec2(x*3.0/W*.3, (y-.10)*2.6));
+      glow += exp(-dp*dp*10.) * (.6 + .5*h3v);
+      fr += step(0., x) * exp(-(sd+.006)*(sd+.006)/(fwp*fwp*.5));
+      dk = max(dk, exp(-pow(min(sd,0.)/.035,2.)) * step(sd, 0.));
+    }
+  }
+  vec3 B[5] = vec3[5](vec3(.95,1.,1.), vec3(.70,.96,1.), vec3(1.,.92,.35), vec3(1.,.56,.06), vec3(.95,.27,.03));
+  float E[5] = float[5](0., .025, .06, .20, .44);
+  vec3 pc = B[0];
+  for (int i=1;i<5;i++) pc = mix(pc, B[i], smoothstep(E[i]-.06, E[i]+.06, q));
+  pc = mix(pc, vec3(.62,.03,.02), smoothstep(.35, .85, rim));     /* dark red only on the rim */
+  pc *= bri*.68;
+  vec3 blue = mix(vec3(.01,.02,.22), vec3(.03,.08,.70), smoothstep(.05, .11, r));   /* navy only around the core zone */
+  blue *= 1. - .30*dk;
+  vec3 col = mix(blue, pc, clamp(cov,0.,1.));
+  col += vec3(.80,.95,1.) * .85*min(glow,1.2) * (.4 + .6*cov);
+  col += vec3(.20,.75,1.) * .30*min(fr,1.);
+  col += mix(vec3(.25,.85,1.), vec3(1.), step(.75, h21(vec2(floor(u*3.), floor(a*NP/TAU*1.)+.5)))) * .65*stk*(1.-cov);
+  return col;
+}
+vec3 petalsSK(vec2 uv, float zoom, float rot, float NP){
+  vec3 c0 = petalsK(uv, zoom, rot, NP);
+  vec3 c1 = petalsK(uv, zoom - .035, rot - .012, NP);
+  vec3 c2 = petalsK(uv*.991, zoom, rot, NP);
+  return vec3(.58*c0.r + .42*c1.r, .60*c0.g + .22*c1.g + .18*c2.g, .58*c0.b + .42*c2.b);
+}
+/* v2k idle: one continuous op-art lattice of overlapping scale petals (zero gaps), each 7 nested V stripes white/lilac vs
+   dark purple; chromatic fringe only toward the outer rim. */
+float idleStripe(vec2 q, float zoom, float rot){
+  float r = length(q)+1e-5, a = atan(q.y,q.x);
+  float u = log(r)*3.2 - zoom;
+  float v = (a + rot)/TAU*20.;
+  float ring = floor(u);
+  float d = -1., st = 0., ca = 1.;
+  for (int j=1; j>=0; j--){                       /* painter: outer ring's arches over the inner ring's */
+    float ii = ring - float(j);
+    float y = (u - ii)/1.45;                      /* v2n: more overlap -> crossing scale lattice */
+    float x0 = fract(v + .5*mod(ii,2.)) - .5;
+    for (int dx=-1; dx<=1; dx++){
+      float x = x0 - float(dx);
+      float sa = length(vec2(x*1.30, y));          /* arch: nested arcs around the scale's base */
+      float dd = (y>0.) ? 1. - sa : -1.;
+      if (dd > d) { d = dd; st = mix(1.25*y + 1.1*abs(x), sa, .5); ca = sa; }   /* curved chevron arches */
+    }
+  }
+  float s = abs(fract(st*IDS) - .5)*2.;
+  s *= smoothstep(.025, .06, ca);                 /* dark arch centres (no cyan specks) */          /* v2m: 7-8 curved nested stripes per arch */
+  return smoothstep(.30, .70, s) * step(0., d);
+}
+vec3 idleLattice(vec2 q, float zoom, float rot){
+  float rr = length(q);
+  float k = .5*(.35 + .65*smoothstep(.20, .30, rr));   /* v2m: half the fringe */    /* chromatic split on all stripe edges, strongest at the rim */
+  float sR = idleStripe(q*(1. + .022*k), zoom, rot);
+  float sG = idleStripe(q, zoom, rot);
+  float sB = idleStripe(q*(1. - .022*k), zoom, rot);
+  vec3 lo = vec3(.15,.05,.19), hi = vec3(.82,.77,.85);   /* lilac / grey-white vs dark purple */
+  vec3 c = vec3(mix(lo.r,hi.r,sR), mix(lo.g,hi.g,sG), mix(lo.b,hi.b,sB));
+  c += k*vec3(.35*(sR-sG), .25*(sG-sB)*0., .45*(sB-sG));   /* red / blue fringing at the rim */
+  float y2 = (sR + sB)*.5 - sG; c += k*.25*vec3(1.,.9,.1)*max(y2,0.);
+  return clamp(c, 0., 1.);
+}
+/* v2i build core: soft grey disc + 3 thin blurred hairlines (white, blue, white); outer radius ~.033 (half of v2h's .0665) */
+vec4 buildCore(float r){
+  float g = .50 + .06*sin(r*400.);
+  vec3 c = mix(vec3(.62,.58,.66), vec3(.42,.38,.48), smoothstep(.0,.022,r)) * (g/.5);
+  c = mix(c, vec3(.16,.15,.20)*(0.55 + 0.45*smoothstep(.0, .03, r)), 0.800*gEA*(1. - gLD));   /* v5s: darker hub core early */
+  float RR[3] = float[3](.0245, .0280, .0315); vec3 RC[3] = vec3[3](vec3(1.), vec3(.15,.35,1.), vec3(1.));
+  for (int i=0;i<3;i++) c = mix(c, RC[i], exp(-pow((r-RR[i])/.0011,2.))*(1. - 0.700*gEA));   /* v5s: soft hub (ring contrast -70% early) */
+  return vec4(c, 1. - smoothstep(.0325, .0350, r));
+}
+/* v2i early build ring (until ~f416): thin cyan, white, orange fading to red, outer ~.056 (1.7x core diameter) */
+vec4 buildRing(float r){                 /* v5s: v2t thin white band, orange ~half, thin cyan line */
+  float d = r - .034;
+  vec3 c = mix(vec3(.05,.80,1.), vec3(.90,1.,1.), smoothstep(-.0005, .0030, d));
+  c = mix(c, vec3(1.,.55,.06)*0.750, smoothstep(0.0022, 0.0050, d));
+  c = mix(c, vec3(.92,.10,.02), smoothstep(0.0300, 0.0400, d));
+  c = mix(c, vec3(.40,.02,.03), smoothstep(0.0400, 0.0500, d));
+  float a = smoothstep(-.0018, .0012, d) * (1. - smoothstep(0.0030, 0.0120, d));
+  return vec4(c, a);
+}
+float hoff(float k){ int i=int(mod(k,4.)); return i==0?0.:i==1?.90:i==2?.80:.70; } // halo palette swap chosen so outer fields never land on the white plateau
+vec3 halo(vec2 uv, float R, float x0, float span, float core, float tt, float k){
+  float r = length(uv);
+  if (r < core){ // grey/purple core disc with thin rings
+    float rr = r/core;
+    vec3 g = mix(vec3(.55,.5,.6), vec3(.25,.2,.32), step(.5,fract(rr*9.+tt*3.)));
+    return mix(g, vec3(0.), step(.88,rr));
+  }
+  if (r < core*1.9){ // 3 thin rings around the grey disc: orange, white, blue, dark
+    int ri = int(floor((r-core)/(core*.9)*4.));
+    return ri==0 ? vec3(1.,.5,0.) : ri==1 ? vec3(1.) : ri==2 ? vec3(0.,.2,1.) : vec3(.02,0.,.06);
+  }
+  core *= 1.9;
+  float dd = r-core;
+  float x = x0 + 1.0*(1.-exp(-dd/(.22*R))) + span*(1.-exp(-dd/R)); // extra compressed cycle hugging the core
+  float xq = floor(x*24.+.5)/24.;                     // hard steps only for the thin rings hugging the core
+  x = mix(xq, x, smoothstep(.15*R, .3*R, dd));       // outer field: smooth gradient (no posterised contours)
+  vec3 c = cycH(gWarp > 0. ? warpX(x + hoff(k)) : x + hoff(k));
+  return c;
+}
+float bayer4(vec2 p){ ivec2 q = ivec2(mod(p,4.)); int m[16] = int[16](0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5); return (float(m[q.y*4+q.x])+.5)/16.; }
+vec3 stars(){ vec2 g = floor(gl_FragCoord.xy/2.); return vec3(step(.985, h21(g)) * (.5+.5*sin(t*6.+h21(g+3.)*40.))); }
+vec3 disc(vec2 uv, float D, float tt){ // idle-style mandala disc (supersampled) with purple rim line
+  float r = length(uv);
+  vec2 q = uv*(.30/D);                            // disc rim at r=.30 in petal space
+  float rr = length(q);
+  vec3 c;
+  if (gDiscSat >= .5) c = petals(q, tt*.35, tt*.25, gPal, 24.);   /* dark/restart: unchanged v2i */
+  else {
+    c = idleLattice(q, tt*.35, tt*.25);                             /* idle: continuous op-art lattice */
+    float aq = atan(q.y,q.x);
+    vec3 g = vec3(.47,.41,.50) * (.92 + .16*h21(floor(q*260.)));    /* pale mauve centre, ~35% of disc diameter */
+    float di = floor(aq/TAU*18. + .25), dh = h21(vec2(di, 3.1)), dh2 = h21(vec2(di, 7.7));
+    float ad = (fract(aq/TAU*18. + .25) - .5 - (dh2-.5)*.25)*TAU/18.*rr;   /* 18 dots, jittered size / position */
+    float dsz = .0045*(.7 + .6*dh);
+    g = mix(g, vec3(.03,.0,.05), 1. - smoothstep(dsz*.6, dsz*1.3, length(vec2(ad, rr-.090-(dh-.5)*.006))*1.5));
+    float ad2 = (fract(aq/TAU*56.) - .5)*TAU/56.*rr;                 /* faint dotted circle inside, r ~.050 */
+    g = mix(g, vec3(.80,.76,.86), .55*(1. - smoothstep(.0012, .0024, length(vec2(ad2, rr-.050)))));
+    float tc = fract((aq + tt*.25)/TAU*20.) - .5, th = h21(vec2(floor((aq + tt*.25)/TAU*20.), 5.));
+    float thr = .109 - .013*(1. - abs(tc)*2.)*(.4 + .6*th);           /* innermost arch tips bite into the centre */
+    c = mix(g, c, smoothstep(thr - .004, thr + .004, rr));
+  }
+  if (false){                             // idle: pale lavender interior, saturated petals only toward the rim
+    float lum = max(c.r,max(c.g,c.b));
+    vec3 pale = mix(vec3(.30,.22,.36), vec3(.92,.88,1.), lum*lum);
+    c = mix(pale, c, smoothstep(.12, .26, rr));
+  }
+  return mix(c, vec3(.35,.1,.6), smoothstep(.006,0.,abs(r-D)));
+}
+float h1(float n){ return fract(sin(n*91.7+3.1)*43758.5453); }
+vec3 pal6(float x){ // v5s: the ref's 7-10 s palette only, in its time order (one unit = one 6-frame cycle)
+  const vec3 P[6] = vec3[6](vec3(.80,.33,.12), vec3(1.,1.,1.), vec3(.67,.88,1.), vec3(.02,.016,.63), vec3(.43,.0,.06), vec3(.90,.12,.04));   /* v5s: the ref's measured colours (orange 204,85,31; royal blue 5,4,161) */
+  float u = fract(x)*6.; int i = int(floor(u)); float f = smoothstep(0.450, 0.550, fract(u));   /* v5s: short transitions, pure palette colours most of the time */ return mix(P[i], P[(i + 1)%6], f); }
+vec3 latDisc(vec2 uv, float D, float tR){      // v5s: warm lattice disc (ref 7-10 s): fine crossing lattice, warm seams -> pale, thick warm rim, grey core
+  float r = length(uv);
+  gBK = 1.; gIK = 0.; gCVa = 0.; gLate = step(0.12, tR); gEA = 1.000; gFN = mix(1., 0.900, gLate);
+  float p = clamp((tR - 0.000)/2.400, 0., 1.);
+  float bw = 1. - smoothstep(0.000, 0.010, tR);   /* ref 7.3-7.5: cool blue ring and dark cells first */
+  float ph6s = mod(floor(tR*30. + .5), 6.);
+  float rw = smoothstep(1.400, 2.400, tR); gSEC = max(cyc(0.620 - ph6s/6. - (ph6s < .5 ? 0.120*rw : 0.)), vec3(.09,.01,.05)); gSEC *= 1. - 0.850*smoothstep(.25, .70, gSEC.b - max(gSEC.r, gSEC.g)); gSEC = mix(gSEC, vec3(1.,.92,.55), 0.900*smoothstep(1.300, 1.900, tR)*smoothstep(.3, .7, gSEC.r - gSEC.g));   /* v5s: late red seams -> yellow-white */   /* v5s: blue phases -> dark lattice (blue stays on the rim) */ gSEW = mix(0.150, 0.150, p);
+  float sc = 0.240/clamp(D, .05, 0.620);
+  float zz = 1.000 + tR*1.600 + -0.500*max(tR - 0.120, 0.);   /* v5s: more lattice drift (native pixel step 38 -> ~50-55) */   /* v5s: near-static lattice (ref geometry barely moves per 0.1 s; the motion is the luma inversion) */   /* v5s: more late motion */
+  gLD = 1.; gITa = mix(0.100, 0.600, gLate); gINT = mix(mix(cyc(0.560 - ph6s/6. + 0.500), vec3(.75,.08,.06), 0.850), vec3(.0,.62,.80), mix(0.600, 1.000, rw)*smoothstep(.45, .85, dot(gSEC, vec3(.2126,.7152,.0722))))*0.750; gWCa = 0.800;
+  gSDa = 0.; gSDn = 0.; gPRa = 0.;
+  vec3 m = petalsSN(uv*sc, .92*zz + .4, .35*zz, NPO);
+  { float v = clamp(dot(m, vec3(.2126,.7152,.0722))*0.950 + 0.120, 0., 1.);     /* ref 7.3-10 s: the lattice is a gradient map of one fire/ice palette stepping a full cycle every 6 frames (5/s) */
+    float ph6 = mod(floor(tR*30. + .5), 6.);
+    float wh = smoothstep(0.780, 0.950, min(m.r, min(m.g, m.b)));
+    vec3 gm = cyc(0.560 - ph6/6. + 0.420*v); gm *= 1.000 + 0.000*v; gm = mix(gm, vec3(1.), wh*0.600); m = mix(m, gm, 0.000); }
+  { vec4 bc = buildCore(r); m = mix(m, bc.rgb, bc.a); }
+  m *= mix(1., 1.000, bw);
+  m = mix(m, mix(mix(vec3(.9,.9,1.), vec3(.9,.9,1.), p), vec3(.9,.9,1.), bw), smoothstep(0.900, 0.985, r/D)*0.000);
+  gITa = 0.; gWCa = 0.750; gLD = 0.;
+  m.g += mix(0.550, 0.150, gLate)*smoothstep(1.300, 1.900, tR)*max(m.r - m.g - .15, 0.)*(1. - m.b);   /* v5s: late red cell tongues -> orange/yellow */
+  m.g *= mix(1., 1.000, smoothstep(.0, .35, m.r - m.b)); m *= 1.120; m *= mix(0.700, 1.200, clamp(dot(gSEC, vec3(.2126,.7152,.0722))*1.2, 0., 1.)); m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, mix(1.150, 1.500, gLate));   /* v5s: warm cells -> deeper red, darker overall (ref 7-10 s) */
+  { float rd = r/D, rb = smoothstep(0.620, 0.975, rd);   /* v5s: sphere shading, cross-hatched rim, bright petal highlight */
+    m *= 1. - 0.450*rb*rb;
+    vec2 hq = uv/D*70.000; float hx = step(0., sin(hq.x + hq.y)*sin(hq.x - hq.y));
+    m *= mix(1., 0.550 + 0.450*hx, smoothstep(0.80, 0.95, rd)*(1. - smoothstep(0.965, 0.985, rd))*0.800);
+    vec2 lq = (uv - vec2(-.35, .35)*D)/D; m += vec3(1., .95, .75)*0.180*exp(-dot(lq, lq)*2.2)*(1. - rb); }
+  m.g *= 1. - 0.220*gLate*smoothstep(.05, .3, m.r - m.b)*smoothstep(.15, .45, m.g - m.b);   /* v5s: orange -> red */
+  m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, 1. + 1.400*gLate*smoothstep(.1, .4, m.b - m.r));   /* v5s: saturate blue cells */
+  { float yl = smoothstep(.25, .5, m.g - m.b)*smoothstep(.55, .85, m.r)*smoothstep(.35, .7, m.g); m = mix(m, vec3(1., .97, .86)*(.75 + .25*dot(m, vec3(.2126,.7152,.0722))), 1.000*gLate*yl); }   /* v5s: yellow seams -> pale yellow-white */
+  m.g = max(m.g, m.b*0.300*gLate*smoothstep(.1, .4, m.b - m.r)*smoothstep(.2, .5, m.b));   /* v5s: blue -> cyan tint */
+  m = mix(vec3(dot(m, vec3(.2126,.7152,.0722))), m, 1. + 0.250*gLate); m *= 1. + -0.070*gLate;   /* v5s: overall saturation + lift */
+  { float sdm = gSDa/max(gSDn, 1.); float st = smoothstep(0.000, 0.300, sdm); float lm = dot(m, vec3(.2126,.7152,.0722));   /* v5s: phase-stable value field from the lattice geometry */
+    float v = mix(st, clamp(lm, 0., 1.), 0.300); float ph = fract(tR*5. + 0.070);   /* v5s: phase advanced ~0.4 cycle onto the ref */   /* ref (30 fps native): CONTINUOUS fire/ice palette cycle, period 6 native frames (5 Hz) */
+    float cc = smoothstep(.03, .30, sdm);   /* v5s: cell profile 0 at the line -> 1 at the cell centre */
+    vec3 pc = pal6(ph); float pl = dot(pc, vec3(.2126,.7152,.0722));
+    float wb = step(0.350, pl);   /* v5s: bright/dark is a hard per-frame switch (the old smoothstep blended the two looks) */
+    float dr = 1. - smoothstep(.05, .20, distance(pc, vec3(.43,.0,.06)));   /* dark-red phase weight */
+
+    int pi6 = int(floor(fract(ph)*6.)) % 6; { const float HAL[6] = float[6](0.000,0.000,0.000,0.000,0.000,0.000); gHB = HAL[pi6]*gLate; }   /* v5s: hard per-frame phase index (n548..n553) */
+    const vec3 SDL[6] = vec3[6](vec3(0.369,0.255,0.278),vec3(0.255,0.196,0.357),vec3(0.192,0.153,0.369),vec3(0.200,0.043,0.267),vec3(0.275,0.067,0.192),vec3(0.318,0.075,0.137));
+    const vec3 SRG[6] = vec3[6](vec3(0.847,0.851,0.757),vec3(0.745,0.827,0.847),vec3(0.675,0.808,0.902),vec3(.765,.722,.639),vec3(.765,.722,.639),vec3(.765,.722,.639));
+    const vec3 SCB[6] = vec3[6](vec3(0.271,0.396,0.706),vec3(0.106,0.278,0.773),vec3(0.086,0.188,0.678),vec3(0.643,0.184,0.075),vec3(0.733,0.294,0.075),vec3(0.780,0.341,0.098));
+    const vec3 SHC[6] = vec3[6](vec3(0.667,0.749,0.635),vec3(0.420,0.624,0.816),vec3(0.467,0.506,0.600),vec3(0.925,0.596,0.247),vec3(0.945,0.671,0.278),vec3(0.957,0.718,0.314));
+    const vec3 SRM[6] = vec3[6](vec3(0.859,0.678,0.365),vec3(0.459,0.765,0.890),vec3(0.145,0.533,0.886),vec3(0.098,0.012,0.412),vec3(0.416,0.027,0.067),vec3(0.694,0.071,0.035));
+    const float SLW[6] = float[6](0.035,0.035,0.035,0.060,0.060,0.060); const float SHP[6] = float[6](6.000,2.500,2.500,1.500,1.500,1.500); const float SRW[6] = float[6](0.030,0.030,0.030,0.012,0.012,0.012); const float SPG[6] = float[6](0.564,0.504,0.388,1.258,1.948,2.315);   /* v5l per-phase line width / hot-core reach / ridge width / gain */
+    float par = 0.; float cpro = 0.; float cid = 0.; float cH = 0.;
+    float gdir = 0., sdF = 0., sdC = 0.; { float ang0 = atan(uv.y, uv.x), uA = 20.0*ang0/6.2831853, kL = 2.3800, cL = 0.8400;
+      float r0 = max(r/D, 0.04), rP = max((r + 0.0220*D)/D, 0.04), rM = max((r - 0.0220*D)/D, 0.04), rC = max((r + (wb > .5 ? -0.0240 : 0.0000)*D)/D, 0.04);
+      float F0 = -kL*log(r0) + cL, FP = -kL*log(rP) + cL, FM = -kL*log(rM) + cL, FC = -kL*log(rC) + cL;
+      float eSc = (6.2831853*max(r, 0.10*D))/20.0*0.815;
+      float dmin = min(abs(fract(uA + F0 + .5) - .5), abs(fract(uA - F0 + .5) - .5))*eSc;
+      float dP   = min(abs(fract(uA + FP + .5) - .5), abs(fract(uA - FP + .5) - .5))*eSc;
+      float dM   = min(abs(fract(uA + FM + .5) - .5), abs(fract(uA - FM + .5) - .5))*eSc;
+      float dC   = min(abs(fract(uA + FC + .5) - .5), abs(fract(uA - FC + .5) - .5))*eSc;
+      float dF = dmin, cnt = floor(uA + F0) + floor(uA - F0);
+      float sc0 = 1./clamp(r/D/0.350, 0.120, 1.);
+      sdm = dmin/D*5.500*sc0; gdir = clamp((dP - dM)/(2.*0.0220*D), -1., 1.); sdF = dF/D*5.500*sc0; sdC = dC/D*5.500*sc0;   /* v5s: fill fields: gdir +1 on the centre-facing side of a cell; sdC sampled outward so its core sits at the inner end of each lens */
+      float aI = 0.160*D, dI = 1e3, cI = 0.; for (int k = 0; k < 34; k++) { float th = -tR*0.250 + 6.2831853*(float(k) + .5)/34.; vec2 c = aI*vec2(cos(th), sin(th)); float dc = length(uv - c); dI = min(dI, abs(dc - aI)); cI += step(dc, aI); }
+      sdm = min(sdm, dI/D*5.500*sc0 + smoothstep(0.220, 0.320, r/D) + 9.);   /* v5s: inner mesh off (the rosette makes the centre star) */   /* v5s: fine inner mesh (dark phases only) at r < .3 D (counter-rotating small circles) */
+      par = mod(cnt + cI, 2.); cid = cnt + cI; }
+    cpro = smoothstep(.02, 0.100, sdm);
+    float core = smoothstep(.02, 0.320, sdm);   /* v5s: lens-cell profile 0 edge -> 1 core */   /* v5s: hot-core profile spans the whole (bigger) cell */
+    float hotc = mix(1., 0.350, abs(par - wb));   /* half-cycle swap: hot cores on the other cell parity (lag-3) */
+    const float SBO[3] = float[3](0.000,0.000,0.000); vec3 cell;
+    const vec3 BBD[6] = vec3[6](vec3(0.002,0.240,1.300),vec3(0.001,0.028,1.460),vec3(0.001,0.020,1.440),vec3(0.002,0.240,1.300),vec3(0.001,0.028,1.460),vec3(0.001,0.020,1.440)); const vec3 DBD[6] = vec3[6](vec3(0.636,0.076,0.001),vec3(0.636,0.076,0.001),vec3(0.636,0.076,0.001),vec3(0.636,0.076,0.001),vec3(0.662,0.154,0.001),vec3(0.642,0.192,0.001));   /* v5s: brighter royal-blue bright bodies; deeper saturated dark bodies */
+    float coO = smoothstep(.02, 0.300, sdF); float coF = 1. - exp(-max(sdF - .010, 0.)/0.165), coC = 1. - exp(-max(sdC - .010, 0.)/0.165);
+    float gap = smoothstep(.02, wb > .5 ? 0.050 : 0.090, sdm);   /* v5s: near-black gaps on the rot-0 lines, not drawn outlines */
+    float ice = smoothstep(.10, .70, gdir)*smoothstep(.04, .14, coF)*(1. - smoothstep(.45, .80, coF));   /* v5s: larger inner-edge patch */   /* v5s: ice as a patch on the inner edge, off the line */   /* v5s: stronger ice streak */   /* v5s: small ice streak on the centre-facing edge */
+    if (wb > .5) {   /* v5l bright: v4y ramp: orange edge -> wide glowing yellow band -> cyan -> measured blue body -> deep royal blue, small centred cream core */
+      float c = coF;
+      float lt = 0.000*smoothstep(.55, .85, r/D);   /* v5s: outer cells lighter + glowier */
+      { if (pi6 == 0) {
+        /* v6f: clean 3D directional pillow on unified sliver-free N=20 rot=0.0 lattice */
+        float cA = clamp(0.64*c + 0.36*(0.5 + 0.5*gdir), 0., 1.);
+        vec3 ribW = vec3(1.84, 1.52, 0.88);
+        vec3 ribO = vec3(1.62, 0.58, 0.02);
+        vec3 rimC = vec3(0.04, 1.10, 1.46);
+        vec3 corB = vec3(0.002, 0.07, 1.48);
+        vec3 depB = vec3(0.002, 0.02, 1.28);
+        vec3 warm = mix(ribW, ribO, smoothstep(0.06, 0.40, cA));
+        vec3 cool = mix(rimC, corB, smoothstep(0.42, 0.62, cA));
+        cool = mix(cool, depB, 0.80*smoothstep(0.56, 0.86, cA));
+        cell = mix(warm, cool, smoothstep(0.36, 0.44, cA));
+      } else if (pi6 == 1) {
+        float cA = clamp(0.64*c + 0.36*(0.5 + 0.5*gdir), 0., 1.);
+        vec3 ribW = vec3(1.18, 1.04, 0.70);
+        vec3 ribO = vec3(1.08, 0.64, 0.15);
+        vec3 rimC = vec3(0.005, 0.80, 1.44);
+        vec3 corB = vec3(0.001, 0.06, 1.44);
+        vec3 depB = vec3(0.001, 0.02, 1.20);
+        vec3 warm = mix(ribW, ribO, smoothstep(0.06, 0.28, cA));
+        vec3 cool = mix(rimC, corB, smoothstep(0.28, 0.48, cA));
+        cool = mix(cool, depB, 0.86*smoothstep(0.42, 0.72, cA));
+        cell = mix(warm, cool, smoothstep(0.24, 0.32, cA));
+      } else {
+        float cA = clamp(0.64*c + 0.36*(0.5 + 0.5*gdir), 0., 1.);
+        vec3 ribW = vec3(1.70, 0.94, 0.01);
+        vec3 ribO = vec3(1.54, 0.44, 0.01);
+        vec3 rimC = vec3(0.01, 0.64, 1.52);
+        vec3 corB = vec3(0.001, 0.02, 1.54);
+        vec3 depB = vec3(0.001, 0.01, 1.30);
+        vec3 warm = mix(ribW, ribO, smoothstep(0.06, 0.33, cA));
+        vec3 cool = mix(rimC, corB, smoothstep(0.36, 0.56, cA));
+        cool = mix(cool, depB, 0.82*smoothstep(0.50, 0.80, cA));
+        cell = mix(warm, cool, smoothstep(0.30, 0.38, cA));
+      } } }   /* v5t: single-dome cobalt bright cells (zero inner-diamond sticker) */
+    else {   /* v5l dark: polarity inverted vs bright (cell centre dark, hot crescent at the inner end of each lens), small saturated yellow-orange tips, ice streak */
+      float nestD = smoothstep(0.24, 0.36, r/D) * (1. - smoothstep(0.66, 0.78, r/D));
+      float gSoft = smoothstep(-0.14, 0.56, gdir);
+      float rIn = mix(4.00, 0.10, smoothstep(0.22, 0.60, r/D));
+      float orb = smoothstep(0.035, 0.42, coC) * gSoft * smoothstep(0.0, 0.048, sdm);
+      float h = clamp(orb * 1.40 * rIn, 0., 1.);   /* v6a: directional 3D inward pillow (rot0>rot9 4/4 >1.45, darkRidge 18-20%, dark any255 ~14.1%) */
+      float vShad = smoothstep(-0.06, 0.68, -gdir) * (1. - smoothstep(0.18, 0.62, coF));   /* velvet-black outer/lower-right shadow */
+      float inRim = smoothstep(0.14, 0.68, gdir) * smoothstep(0.008, 0.06, sdm) * (1. - smoothstep(0.20, 0.46, coC));   /* inner chromatic cyan-blue rim */
+      float tail = smoothstep(.10, .58, -gdir)*smoothstep(.0, .05, coF)*(1. - smoothstep(pi6==3 ? .52 : .34, pi6==3 ? .74 : .52, coF));
+      cell = mix(vec3(.18,.006,.001), DBD[pi6], pow(clamp(coF, 0., 1.), 0.40));
+      cell = mix(cell, pi6==5 ? vec3(.72,.30,.001) : vec3(.74,.32,.001), 0.30*pow(clamp(coF, 0., 1.), 1.18)*smoothstep(-0.25, 0.45, gdir));
+      cell = mix(cell, vec3(.145,.008,.006), 0.38*vShad);   /* v6d: rich velvet crimson shadow -> lowers excess std & slashes MAD */
+
+      cell = mix(cell, vec3(1.04,.84,.01), 0.94*pow(clamp(h, 0., 1.), 0.74));
+      cell = mix(cell, pi6==5 ? vec3(0.88,0.76,0.18) : vec3(0.96,0.82,0.20), 0.93*pow(clamp(h, 0., 1.), 0.96));
+      vec3 cacc = pi6==3 ? mix(vec3(.004,.08,1.34), vec3(.02,.52,1.38), smoothstep(.14, .74, -gdir)) : mix(vec3(.006,.10,1.34), vec3(.03,.56,1.38), smoothstep(.16, .76, -gdir));
+      cell = mix(cell, cacc, (pi6==3 ? 0.84 : 0.50)*tail);
+      cell = mix(cell, mix(vec3(.004,.18,1.44), vec3(.01,.60,1.50), smoothstep(.18, .72, gdir)), (pi6==3 ? 0.92 : 0.84)*inRim); }
+    /* v5s: no gap outline on either side of lines (eliminates black-orange-black double outlines) */   /* v5s: no dark outline on either side of the bright (orange) lines -> one run per line */
+    { float ob = smoothstep(2.*0.480 - .01, 2.*0.480 + .025, r/D); cell = mix(cell, mix(vec3(.05,.02,.03), vec3(.80,.28,.06)*(.45 + .55*wb), exp(-pow((r/D - 2.*0.480 - .012)/.018, 2.))), ob); }   /* v5s: outside the rosette: dark with a soft orange glow, no hairline */
+       /* v5s: in-hue brightness gradient across each cell (in-cell std) */
+       /* purple / dark-red shadow side */
+   /* parity dim (lighter on bright phases) */
+    float sdr = sdm;   /* v5s: ridges on the lattice in all phases (no in-cell rings) */   /* v5s: dark phases: cream ridge rings inside the cells (sphere rims), lattice stays dark -> half-cycle inversion */
+    vec3 lcol = wb > .5 ? (pi6==0 ? vec3(1.540,1.220,0.640) : (pi6==1 ? vec3(0.360,0.860,1.160) : vec3(0.220,0.760,1.120))) : mix(vec3(0.080,0.002,0.001), pi6==3 ? vec3(0.008,0.140,1.280) : vec3(0.006,0.055,0.860), smoothstep(.14, .60, gdir)); float softIn = 1. - smoothstep(0.78, 0.86, r/D); vec3 gm = mix(lcol, cell, smoothstep(.0, (wb > .5 ? ((pi6==0 ? mix(0.054, 0.082, softIn) : mix(0.128, 0.208, softIn)) + 0.31*pow(1. - smoothstep(0.05, 0.58, r/D), 1.5)) : mix(0.142, pi6==3 ? 0.178 : 0.228, softIn) + 0.30*pow(1. - smoothstep(0.05, 0.58, r/D), 1.5)), sdm));   /* v5s: per-phase bright lines; single dark-purple lines in dark phases */   /* v5s: near-black thin gaps */   /* dark structural lattice; dark phases get their darkness from wider lattice, not gain */
+    const vec3 SRB[3] = vec3[3](vec3(1.260,0.700,0.160),vec3(0.740,0.980,1.100),vec3(0.420,0.900,1.200));   /* v5s: glowing cream-ice / near-white / sky-cyan ridges */ vec3 srg = wb > .5 ? SRB[min(pi6, 2)] : SRG[pi6];
+    vec3 srgc = wb > .5 ? mix(srg, pi6==0 ? vec3(1.80,1.34,0.66) : (pi6==1 ? vec3(0.85,1.11,1.27) : vec3(1.37,1.47,1.69)), exp(-pow(sdr/(pi6==0 ? 0.044 : (pi6==1 ? 0.043 : 0.036)), 2.))) : srg; gm = mix(gm, srgc*mix(1.04, pi6==0 ? 2.360 : 2.135, exp(-pow(sdr/(pi6==0 ? 0.078 : 0.089), 2.))), (wb > .5 ? (pi6==0 ? 0.855 : 0.826) : 0.000)*exp(-pow(sdr/(wb > .5 ? (pi6==0 ? 0.054 : (pi6==1 ? 0.072 : 0.083)) : SRW[pi6]), 2.)));   /* v5s: soft ridges */   /* cream/ice ridge (<= 216) */
+    gm = mix(gm, vec3(.95,.36,.08)*mix(1., .6, smoothstep(.93, .99, r/D)), 0.000*smoothstep(0.880, .985, r/D));
+    if (wb < .5) gm *= mix(1., 0.800, smoothstep(.65, .98, r/D));   /* v5s: dark phases darken toward the disc edge like the ref */   /* v5s: soft glowing orange/red rim, no border ring */
+    { float rr = r/D, gl = smoothstep(0., .035, sdm);   /* v5s: disc-wide RADIAL palette measured on the ref: hot outer ring, blue mid, purple-grey centre mush */
+      if (wb > .5) { vec3 hc;
+        float ed = smoothstep(.0, .104, sdm);
+        if (pi6 == 0) { hc = mix(vec3(2.06,.45,.02), mix(vec3(.02,.28,.86), vec3(.08,.56,.88), smoothstep(.08, .42, coO)), .68*smoothstep(.04, .18, coO)*(1. - smoothstep(.34, .60, coO))*(1. - .64*smoothstep(.88, .96, rr))); hc = mix(hc, mix(vec3(2.04,.66,.03), vec3(.04,.52,.88), smoothstep(-.05, .60, gdir)*(1. - .66*smoothstep(.88, .96, rr))), smoothstep(.30, .58, coO)); hc = mix(hc, vec3(2.00,.76,.08), smoothstep(.70, .94, coO)); hc = mix(vec3(.00,.00,.00), hc*1.16, smoothstep(.0, .072, sdm)); hc = mix(hc, vec3(2.10,.66,.03), .88*exp(-pow(sdm/.020, 2.))); }
+        else if (pi6 == 1) { hc = mix(vec3(.02,.20,.96), vec3(.46,1.06,1.18), smoothstep(.04, .30, coO)*(1. - smoothstep(.42, .68, coO))); hc = mix(hc, vec3(.94,1.22,1.26), smoothstep(.40, .74, coO)); hc = mix(vec3(.90,1.18,1.22), hc, ed); hc = mix(hc, vec3(.98,1.24,1.28), .88*exp(-pow(sdm/.042, 2.))); }
+        else { hc = mix(vec3(.02,.15,1.06), vec3(.31,1.02,1.36), smoothstep(.04, .34, coO)*(1. - smoothstep(.44, .74, coO))); hc = mix(hc, vec3(.94,1.30,1.42), smoothstep(.44, .78, coO)); hc = mix(vec3(.54,1.14,1.40), hc, ed); hc = mix(hc, vec3(.91,1.32,1.44), .92*exp(-pow(sdm/.042, 2.))); }
+        gm = mix(gm, hc, smoothstep(0.740, 0.840, rr)); }
+      else { float ed = smoothstep(.0, .076, sdm); float hcell = exp(-pow((coO - .32)/.32, 2.))*smoothstep(-.32, .55, gdir);
+        vec3 dbody = pi6==3 ? vec3(.03,.01,2.08) : (pi6==4 ? vec3(.46,.01,.06) : vec3(.72,.05,.02));
+        vec3 dhot  = pi6==3 ? vec3(.14,.04,2.40) : (pi6==4 ? vec3(1.20,.08,.06) : vec3(1.42,.20,.01));
+        vec3 dline = vec3(.00,.00,.00);
+        vec3 hd = mix(dbody*.28, dhot*1.54, 1.10*hcell + .18*smoothstep(.20, .78, coO));
+        if (pi6 == 3) hd = mix(hd, vec3(.10,.04,.90), .35*smoothstep(.08, .65, -gdir)*smoothstep(.05, .28, coO));
+        hd = mix(dline, hd*1.07, smoothstep(.0, .100, sdm));
+        gm = mix(gm, hd, smoothstep(.76, .85, rr)); }
+      float an = atan(uv.y, uv.x); float chv = abs(fract(an*6.3662 + abs(fract(rr*26. + .45*sin(an*7. + rr*41.) + .25*sin(an*13. - rr*23.)) - .5)*2. + .30*sin(an*3. + rr*17.)) - .5)*2.; chv = mix(chv, .5 + .5*sin(an*29. + rr*57. + 3.*sin(an*5.)), .35);   /* v5s: irregular, mushy chevrons */   /* v5s: fine purple-white chevrons (40 per turn) */
+      vec3 pc = mix(wb > .5 ? vec3(.43,.34,.44) : vec3(.25,.22,.19), wb > .5 ? vec3(.83,.77,.89) : vec3(.42,.38,.34), smoothstep(.52, .94, chv)); pc = mix(wb > .5 ? vec3(.82,.76,.88) : vec3(.40,.36,.32), pc, smoothstep(0., .12, sdm));
+      gm = mix(gm, pc, 0.780*pow(1. - smoothstep(.05, .40, rr), 1.4)); }
+    { const float DKF[3] = float[3](1.000,1.000,1.000); if (wb < .5) gm *= mix(1., DKF[max(pi6 - 3, 0)], smoothstep(0.700, 1., r/D)); }   /* v5s: dark-phase edge falloff matched to the ref annuli (r .88-1.25R) */
+    { const float APF[6] = float[6](1.880,1.540,1.140,0.440,0.800,1.020); gm *= mix(1., APF[pi6], smoothstep(.248, .262, r)*(wb > .5 ? smoothstep(.30, .70, dot(gm, vec3(.299,.587,.114))) : 1.));   /* v5l (from v5j): bright-phase edge gain on the cores only */ }   /* v5s: per-phase edge-band gain beyond r .9R (fixed frame radius), matched to the ref annuli r .88-1.25R */
+    const float SPGR[6] = float[6](0.650,0.625,0.668,0.435,0.358,0.455); float gUse = mix(SPG[pi6], SPGR[pi6], smoothstep(0.78, 0.88, r/D)); float shM = 1. - smoothstep(0.74, 0.84, r/D); vec3 gx = gm*gUse; if (pi6 == 0) { float oG = smoothstep(0.88, 0.96, r/D); gx.g = mix(gx.g, gx.g / (0.92 + 0.28*gx.g), oG); } gm = wb > .5 ? min(gx, vec3(1.)) : min(mix(gx, gx / (0.69 + 0.50*gx), shM), vec3(1.));   /* v5s: flat RT overlay removed — scalloped outer cells carry the 6-frame RGB cycle */   /* v5s: textured per-phase outer ring to ref RGB (no flat wash, no orange override on blue/navy phases) */   /* v5s: lighter rim mix; last ~.05R orange-red with yellow cores (ref) */   /* v5s: lighter rim mix, crisp hot-ring cells show */   /* v5s: outer band = hot orange (ref r .91-1), no clipping to cream */   /* v5s: bright outer band (ref r .9-1 hot orange) carries the step amplitude */   /* v5s: per-phase gain capped at the ref ridge level (never 255) */
+    m = mix(m, gm, 1.000*gLate*(1. - smoothstep(.996, 1.004, r/D))); }   /* v5s: gradient-mapped lattice; replaces v5l's hard alternate-frame stretch+invert */
+  { float rm = smoothstep(D*0.930, D*0.975, r); m = mix(m, mix(vec3(.03,.06,.45), gSEC, smoothstep(.02, .2, dot(gSEC, vec3(.2126,.7152,.0722))))*1.000, rm*0.000); }   /* v5s: coloured rim ring like the ref disc edge */
+  gEA = 0.; gFN = 1.; gLate = 0.;
+  return m;
+}
+
+// v5s: strobe wash rebuilt from ref n431-n521: palette phase x at 24 radial knots per frame (monotone, fitted to the ref's radial profile), disc radius per frame
+const float DKN[24] = float[24](0.0000,0.0040,0.0080,0.0120,0.0160,0.0200,0.0250,0.0300,0.0360,0.0430,0.0500,0.0600,0.0700,0.0850,0.1000,0.1200,0.1400,0.1700,0.2000,0.2400,0.2900,0.3500,0.4200,0.5000);
+const float SXK[2184] = float[2184](0.06,0.06,0.30,0.69,1.04,1.18,1.32,1.64,1.85,1.96,2.10,2.19,2.30,2.50,2.62,2.72,2.81,2.90,2.98,3.02,3.06,3.10,3.13,3.14,0.06,0.06,0.08,0.50,0.85,1.04,1.17,1.31,1.53,1.73,1.90,2.04,2.11,2.20,2.29,2.34,2.53,2.62,2.69,2.76,2.80,2.87,2.93,2.96,0.06,0.06,0.06,0.31,0.69,0.93,1.08,1.22,1.49,1.63,1.75,1.92,2.04,2.11,2.19,2.26,2.33,2.47,2.55,2.62,2.68,2.75,2.78,2.78,0.06,0.31,0.88,1.07,1.30,1.52,1.84,1.94,2.09,2.20,2.30,2.51,2.66,2.80,2.89,2.98,3.06,3.11,3.14,3.18,3.22,3.26,3.27,3.29,0.05,0.08,0.52,0.92,1.09,1.30,1.52,1.71,1.90,2.04,2.12,2.22,2.31,2.51,2.63,2.72,2.80,2.89,2.97,3.01,3.05,3.08,3.11,3.13,0.05,0.07,0.51,0.88,1.06,1.20,1.32,1.63,1.82,1.94,2.06,2.13,2.22,2.31,2.49,2.60,2.68,2.75,2.81,2.88,2.95,3.00,3.00,3.01,0.90,1.04,1.09,1.51,1.83,1.93,2.09,2.21,2.32,2.53,2.70,2.84,2.96,3.06,3.12,3.18,3.24,3.28,3.35,3.35,3.53,3.59,3.63,3.66,0.07,0.67,1.05,1.22,1.51,1.72,1.91,2.07,2.17,2.29,2.33,2.61,2.71,2.83,2.93,3.02,3.07,3.13,3.14,3.19,3.23,3.26,3.27,3.29,0.07,0.52,1.04,1.18,1.32,1.65,1.86,1.96,2.09,2.18,2.29,2.48,2.60,2.70,2.81,2.89,2.97,3.03,3.08,3.12,3.14,3.14,3.17,3.19,0.06,0.21,0.65,0.92,1.09,1.23,1.49,1.64,1.81,1.93,2.04,2.11,2.18,2.26,2.33,2.49,2.59,2.65,2.72,2.77,2.81,2.88,2.93,2.95,0.05,0.08,0.32,0.70,0.93,1.08,1.19,1.31,1.52,1.68,1.82,1.92,2.03,2.10,2.15,2.22,2.27,2.33,2.35,2.50,2.57,2.62,2.66,2.69,0.05,0.06,0.31,0.65,0.88,1.04,1.11,1.23,1.32,1.53,1.69,1.82,1.92,2.03,2.08,2.13,2.18,2.24,2.27,2.32,2.35,2.35,2.49,2.56,0.88,0.92,1.07,1.29,1.51,1.69,1.88,2.03,2.09,2.17,2.28,2.33,2.53,2.66,2.74,2.82,2.90,2.97,3.02,3.06,3.10,3.13,3.14,3.14,0.21,0.52,0.91,1.08,1.22,1.49,1.63,1.81,1.92,2.04,2.10,2.17,2.25,2.32,2.49,2.59,2.65,2.72,2.77,2.82,2.88,2.94,2.99,3.00,0.08,0.51,0.87,1.05,1.11,1.30,1.51,1.67,1.83,1.93,2.04,2.10,2.16,2.24,2.30,2.47,2.52,2.60,2.66,2.71,2.77,2.78,2.83,2.86,0.05,0.09,0.32,0.70,0.91,1.06,1.12,1.28,1.33,1.54,1.69,1.81,1.91,2.02,2.06,2.12,2.15,2.20,2.24,2.27,2.31,2.34,2.34,2.34,0.06,0.06,0.22,0.51,0.70,0.90,1.04,1.10,1.18,1.28,1.33,1.53,1.66,1.75,1.84,1.92,2.01,2.04,2.08,2.12,2.14,2.14,2.16,2.18,0.90,1.04,1.10,1.31,1.53,1.82,1.91,2.04,2.11,2.19,2.28,2.33,2.53,2.64,2.72,2.80,2.87,2.94,2.99,3.03,3.06,3.09,3.11,3.13,0.68,0.68,0.94,1.06,1.21,1.32,1.53,1.70,1.84,1.93,2.04,2.10,2.16,2.23,2.29,2.35,2.49,2.58,2.63,2.68,2.73,2.78,2.78,2.80,0.07,0.50,0.71,0.93,1.07,1.17,1.29,1.49,1.61,1.71,1.82,1.92,2.02,2.08,2.13,2.18,2.23,2.27,2.31,2.35,2.35,2.48,2.56,2.57,0.07,0.31,0.64,0.87,1.03,1.08,1.20,1.30,1.50,1.62,1.71,1.82,1.91,2.02,2.06,2.11,2.14,2.18,2.23,2.26,2.27,2.32,2.34,2.34,0.05,0.07,0.29,0.50,0.68,0.86,0.95,1.07,1.12,1.21,1.29,1.34,1.54,1.65,1.73,1.80,1.87,1.94,1.99,2.02,2.05,2.07,2.09,2.11,0.90,1.05,1.07,1.29,1.49,1.64,1.74,1.89,2.02,2.07,2.12,2.19,2.26,2.33,2.48,2.55,2.63,2.69,2.75,2.78,2.82,2.87,2.92,2.94,0.88,1.05,1.06,1.10,1.30,1.50,1.66,1.81,1.90,2.02,2.07,2.12,2.18,2.24,2.30,2.35,2.49,2.58,2.62,2.67,2.72,2.77,2.78,2.78,0.07,0.52,0.71,0.92,1.07,1.17,1.24,1.32,1.52,1.66,1.74,1.85,1.94,2.03,2.07,2.12,2.15,2.19,2.23,2.27,2.27,2.32,2.34,2.34,0.07,0.30,0.52,0.72,0.91,1.04,1.10,1.18,1.28,1.33,1.51,1.62,1.71,1.81,1.87,1.95,2.01,2.05,2.08,2.12,2.14,2.14,2.14,2.16,0.07,0.21,0.50,0.65,0.85,0.93,1.06,1.11,1.19,1.26,1.32,1.50,1.61,1.68,1.75,1.82,1.89,1.95,2.00,2.03,2.06,2.08,2.10,2.11,0.07,0.07,0.09,0.30,0.50,0.63,0.73,0.88,0.96,1.05,1.10,1.15,1.21,1.28,1.33,1.34,1.54,1.60,1.65,1.69,1.74,1.78,1.78,1.80,0.88,0.91,1.06,1.09,1.22,1.31,1.52,1.65,1.73,1.85,1.93,2.02,2.07,2.12,2.17,2.22,2.26,2.29,2.35,2.35,2.35,2.53,2.57,2.59,0.87,0.88,0.94,1.07,1.17,1.24,1.32,1.52,1.65,1.73,1.83,1.91,1.98,2.05,2.10,2.14,2.18,2.22,2.25,2.27,2.31,2.34,2.34,2.34,0.07,0.31,0.64,0.84,0.92,1.05,1.10,1.18,1.25,1.32,1.49,1.59,1.66,1.73,1.81,1.87,1.93,1.99,2.02,2.05,2.08,2.10,2.12,2.13,0.07,0.21,0.32,0.62,0.73,0.87,0.95,1.05,1.10,1.17,1.23,1.29,1.33,1.50,1.59,1.65,1.70,1.76,1.79,1.84,1.89,1.94,1.98,2.00,0.07,0.09,0.30,0.51,0.65,0.81,0.89,0.97,1.05,1.10,1.15,1.21,1.27,1.33,1.34,1.53,1.60,1.64,1.69,1.74,1.78,1.79,1.83,1.85,0.08,0.08,0.08,0.18,0.29,0.32,0.52,0.66,0.74,0.84,0.92,1.01,1.05,1.10,1.13,1.18,1.22,1.26,1.27,1.32,1.34,1.34,1.34,1.34,0.87,0.89,1.03,1.06,1.10,1.20,1.29,1.33,1.52,1.63,1.70,1.80,1.85,1.93,2.01,2.04,2.08,2.12,2.14,2.14,2.17,2.19,2.21,2.22,0.88,0.88,0.91,1.04,1.07,1.11,1.20,1.29,1.33,1.50,1.61,1.68,1.74,1.82,1.88,1.95,1.99,2.04,2.07,2.09,2.12,2.14,2.14,2.14,0.07,0.31,0.52,0.69,0.84,0.91,1.03,1.06,1.11,1.17,1.22,1.28,1.33,1.48,1.54,1.61,1.66,1.71,1.76,1.78,1.82,1.86,1.91,1.92,0.07,0.20,0.31,0.50,0.63,0.71,0.84,0.91,0.97,1.05,1.09,1.12,1.17,1.23,1.27,1.32,1.34,1.34,1.53,1.57,1.61,1.65,1.68,1.70,0.07,0.09,0.23,0.32,0.51,0.64,0.71,0.83,0.88,0.95,1.03,1.07,1.12,1.15,1.19,1.24,1.27,1.30,1.34,1.34,1.34,1.50,1.56,1.57,0.06,0.06,0.08,0.10,0.19,0.28,0.31,0.49,0.53,0.64,0.71,0.76,0.84,0.91,0.98,1.02,1.06,1.09,1.12,1.14,1.14,1.15,1.17,1.18,0.88,0.88,0.91,1.03,1.07,1.11,1.17,1.23,1.29,1.33,1.49,1.55,1.63,1.70,1.76,1.80,1.85,1.90,1.95,1.99,2.00,2.02,2.03,2.04,0.87,0.87,0.87,0.91,1.03,1.07,1.11,1.16,1.21,1.26,1.31,1.34,1.51,1.60,1.65,1.70,1.75,1.78,1.83,1.87,1.91,1.96,1.99,2.00,0.07,0.30,0.50,0.61,0.70,0.81,0.88,0.95,1.02,1.06,1.10,1.13,1.18,1.22,1.27,1.30,1.34,1.34,1.34,1.55,1.57,1.61,1.64,1.65,0.07,0.20,0.29,0.32,0.51,0.62,0.68,0.73,0.83,0.88,0.94,1.02,1.05,1.09,1.13,1.15,1.18,1.21,1.24,1.27,1.27,1.30,1.34,1.34,0.07,0.09,0.21,0.30,0.33,0.50,0.54,0.66,0.72,0.80,0.85,0.91,0.97,1.02,1.06,1.09,1.12,1.14,1.16,1.18,1.20,1.22,1.24,1.25,0.88,0.91,1.04,1.08,1.12,1.18,1.23,1.28,1.32,1.34,1.53,1.60,1.65,1.71,1.76,1.80,1.84,1.89,1.94,1.98,2.00,2.00,2.01,2.02,0.87,0.87,0.89,0.94,1.03,1.06,1.10,1.13,1.18,1.22,1.26,1.31,1.34,1.34,1.54,1.60,1.63,1.67,1.72,1.76,1.78,1.79,1.83,1.84,0.69,0.72,0.82,0.87,0.94,1.02,1.05,1.09,1.12,1.15,1.19,1.23,1.27,1.32,1.34,1.34,1.52,1.57,1.61,1.64,1.68,1.72,1.75,1.76,0.08,0.31,0.51,0.54,0.65,0.71,0.75,0.84,0.89,0.95,1.01,1.03,1.07,1.11,1.13,1.15,1.18,1.21,1.24,1.27,1.27,1.28,1.32,1.34,0.08,0.21,0.28,0.31,0.48,0.51,0.54,0.63,0.68,0.73,0.80,0.84,0.89,0.95,0.99,1.03,1.05,1.08,1.11,1.13,1.14,1.14,1.14,1.14,0.07,0.09,0.20,0.24,0.30,0.33,0.48,0.52,0.60,0.64,0.69,0.74,0.80,0.83,0.89,0.93,0.97,1.01,1.03,1.05,1.06,1.08,1.10,1.10,0.89,0.93,1.03,1.06,1.09,1.12,1.16,1.19,1.23,1.27,1.30,1.34,1.34,1.50,1.57,1.61,1.65,1.68,1.72,1.76,1.78,1.79,1.82,1.84,0.70,0.83,0.85,0.90,0.95,1.02,1.05,1.07,1.10,1.12,1.15,1.19,1.22,1.26,1.28,1.33,1.34,1.34,1.34,1.53,1.56,1.59,1.62,1.63,0.68,0.70,0.74,0.82,0.87,0.92,0.96,1.02,1.04,1.07,1.10,1.13,1.15,1.18,1.22,1.25,1.27,1.28,1.34,1.34,1.34,1.34,1.34,1.34,0.07,0.32,0.48,0.50,0.54,0.62,0.66,0.71,0.74,0.80,0.84,0.88,0.93,0.98,1.02,1.04,1.06,1.09,1.12,1.13,1.14,1.14,1.14,1.15,0.08,0.19,0.22,0.26,0.30,0.33,0.47,0.50,0.55,0.60,0.64,0.68,0.72,0.76,0.80,0.83,0.88,0.91,0.96,0.99,1.00,1.00,1.01,1.03,0.08,0.10,0.17,0.20,0.22,0.26,0.30,0.33,0.47,0.49,0.53,0.59,0.63,0.67,0.70,0.74,0.77,0.79,0.83,0.87,0.90,0.94,0.97,0.98,0.90,0.92,0.95,1.03,1.04,1.07,1.10,1.12,1.13,1.17,1.20,1.23,1.26,1.28,1.32,1.34,1.34,1.34,1.50,1.56,1.58,1.61,1.63,1.64,0.85,0.85,0.85,0.85,0.87,0.91,0.95,0.98,1.03,1.05,1.07,1.10,1.13,1.14,1.16,1.19,1.22,1.24,1.26,1.27,1.28,1.31,1.34,1.34,0.68,0.68,0.71,0.74,0.80,0.83,0.86,0.89,0.93,0.97,1.01,1.03,1.06,1.09,1.11,1.13,1.14,1.16,1.18,1.20,1.22,1.23,1.24,1.25,0.06,0.31,0.33,0.47,0.48,0.51,0.54,0.60,0.63,0.67,0.70,0.73,0.77,0.81,0.84,0.88,0.91,0.95,0.99,1.00,1.00,1.01,1.03,1.04,0.07,0.09,0.19,0.21,0.24,0.26,0.29,0.32,0.47,0.47,0.48,0.53,0.58,0.61,0.64,0.67,0.70,0.74,0.77,0.78,0.80,0.84,0.86,0.87,0.08,0.09,0.11,0.16,0.18,0.20,0.23,0.25,0.27,0.30,0.33,0.34,0.34,0.48,0.55,0.58,0.60,0.63,0.66,0.69,0.72,0.76,0.78,0.78,0.89,0.91,0.94,0.96,1.01,1.02,1.04,1.06,1.08,1.10,1.12,1.13,1.15,1.17,1.20,1.23,1.25,1.27,1.27,1.29,1.33,1.34,1.34,1.34,0.68,0.70,0.74,0.80,0.81,0.83,0.86,0.89,0.92,0.96,0.98,1.02,1.04,1.06,1.08,1.10,1.12,1.14,1.14,1.14,1.15,1.16,1.17,1.18,0.68,0.68,0.68,0.69,0.71,0.74,0.76,0.81,0.83,0.85,0.88,0.91,0.95,0.98,1.01,1.03,1.05,1.06,1.08,1.10,1.11,1.13,1.14,1.14,0.07,0.07,0.30,0.32,0.33,0.47,0.47,0.48,0.52,0.55,0.59,0.61,0.64,0.67,0.69,0.72,0.75,0.77,0.78,0.81,0.85,0.88,0.90,0.90,0.07,0.09,0.12,0.18,0.20,0.22,0.24,0.25,0.27,0.28,0.31,0.34,0.34,0.34,0.34,0.50,0.56,0.58,0.60,0.62,0.65,0.68,0.70,0.70,0.08,0.10,0.12,0.13,0.15,0.16,0.18,0.19,0.21,0.23,0.24,0.26,0.27,0.29,0.34,0.34,0.34,0.34,0.34,0.48,0.55,0.57,0.58,0.59,0.88,0.91,0.93,0.94,0.95,0.97,0.98,1.01,1.02,1.04,1.06,1.07,1.09,1.11,1.13,1.14,1.14,1.15,1.16,1.18,1.19,1.20,1.21,1.22,0.69,0.71,0.72,0.74,0.76,0.79,0.80,0.82,0.84,0.86,0.88,0.90,0.93,0.95,0.98,1.01,1.01,1.03,1.04,1.05,1.06,1.07,1.09,1.09,0.65,0.65,0.65,0.66,0.68,0.70,0.71,0.73,0.75,0.76,0.79,0.80,0.82,0.84,0.87,0.90,0.92,0.95,0.98,1.00,1.00,1.00,1.00,1.00,0.08,0.28,0.28,0.30,0.32,0.33,0.34,0.34,0.34,0.34,0.34,0.48,0.52,0.56,0.58,0.59,0.61,0.64,0.66,0.68,0.71,0.73,0.75,0.75,0.10,0.12,0.16,0.17,0.18,0.19,0.20,0.21,0.23,0.24,0.25,0.26,0.27,0.27,0.30,0.33,0.34,0.34,0.34,0.34,0.34,0.34,0.34,0.49,0.11,0.12,0.13,0.13,0.13,0.13,0.14,0.15,0.16,0.17,0.18,0.20,0.21,0.22,0.24,0.26,0.27,0.27,0.27,0.28,0.31,0.34,0.34,0.34,0.90,0.90,0.91,0.91,0.92,0.93,0.95,0.96,0.97,0.99,0.99,1.01,1.02,1.03,1.04,1.06,1.07,1.08,1.09,1.10,1.11,1.12,1.13,1.13,0.69,0.70,0.72,0.73,0.74,0.74,0.75,0.76,0.77,0.78,0.79,0.80,0.82,0.84,0.86,0.88,0.90,0.91,0.94,0.97,0.99,1.00,1.00,1.00,0.62,0.63,0.63,0.64,0.65,0.66,0.66,0.67,0.68,0.70,0.71,0.72,0.73,0.75,0.77,0.78,0.78,0.79,0.81,0.84,0.86,0.88,0.88,0.88,0.27,0.27,0.27,0.27,0.28,0.29,0.30,0.32,0.33,0.34,0.34,0.34,0.34,0.34,0.34,0.34,0.34,0.34,0.49,0.55,0.56,0.57,0.58,0.58,0.14,0.14,0.15,0.15,0.16,0.16,0.17,0.17,0.18,0.19,0.20,0.20,0.21,0.22,0.23,0.24,0.25,0.26,0.27,0.27,0.27,0.27,0.27,0.27,0.10,0.10,0.11,0.12,0.12,0.13,0.13,0.13,0.14,0.14,0.14,0.14,0.14,0.14,0.15,0.16,0.17,0.18,0.18,0.19,0.20,0.21,0.21,0.21,0.85,0.86,0.86,0.87,0.87,0.87,0.88,0.89,0.90,0.91,0.91,0.92,0.94,0.96,0.97,0.98,0.99,1.00,1.00,1.00,1.00,1.00,1.01,1.01,0.66,0.67,0.67,0.68,0.68,0.69,0.69,0.70,0.71,0.71,0.72,0.73,0.74,0.75,0.76,0.78,0.78,0.78,0.78,0.80,0.82,0.83,0.83,0.83,0.58,0.58,0.59,0.59,0.60,0.60,0.61,0.61,0.61,0.62,0.63,0.63,0.64,0.65,0.66,0.67,0.69,0.70,0.72,0.74,0.75,0.76,0.76,0.76,0.09,0.10,0.22,0.25,0.26,0.26,0.26,0.27,0.27,0.27,0.27,0.27,0.27,0.27,0.27,0.28,0.30,0.32,0.34,0.34,0.34,0.34,0.34,0.34,0.04,0.06,0.07,0.09,0.11,0.13,0.14,0.14,0.14,0.14,0.14,0.14,0.14,0.14,0.14,0.14,0.15,0.15,0.16,0.16,0.17,0.17,0.17,0.17,0.02,0.03,0.03,0.04,0.05,0.06,0.07,0.08,0.08,0.09,0.09,0.09,0.10,0.10,0.10,0.11,0.12,0.12,0.13,0.13,0.14,0.14,0.14,0.14,0.98,0.98,0.98,0.98,1.01,1.71,1.82,1.82,1.82,1.82,1.83,1.83,1.84,1.85,1.86,1.87,1.88,1.89,1.91,1.91,1.92,1.92,1.92,1.92,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.65,0.65,0.66,0.67,0.68,0.69,0.70,0.71,0.71,0.72,0.72,0.72,0.72,0.99,0.99,0.99,0.99,0.99,0.99,0.99,0.99,0.99,0.99,0.99,0.99,1.01,1.55,1.56,1.57,1.58,1.59,1.59,1.60,1.60,1.60,1.60,1.60,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.01,0.08,0.23,0.23,0.24,0.24,0.24,0.24);
+const float SDD[91] = float[91](0.0220,0.0223,0.0227,0.0230,0.0233,0.0237,0.0240,0.0243,0.0247,0.0250,0.0253,0.0257,0.0260,0.0262,0.0263,0.0265,0.0267,0.0268,0.0270,0.0272,0.0273,0.0275,0.0277,0.0278,0.0280,0.0283,0.0287,0.0290,0.0293,0.0297,0.0300,0.0305,0.0310,0.0315,0.0320,0.0325,0.0330,0.0337,0.0343,0.0350,0.0357,0.0363,0.0370,0.0382,0.0393,0.0405,0.0417,0.0428,0.0440,0.0452,0.0463,0.0475,0.0487,0.0498,0.0510,0.0523,0.0537,0.0550,0.0563,0.0577,0.0590,0.0610,0.0630,0.0650,0.0670,0.0690,0.0710,0.0750,0.0790,0.0830,0.0870,0.0910,0.0950,0.1020,0.1090,0.1160,0.1230,0.1300,0.1388,0.1475,0.1562,0.1650,0.1750,0.1850,0.1950,0.2057,0.2163,0.2270,0.2293,0.2317,0.2340);
+vec3 washT(float r, float edge, int ni){
+  float d = max(r - edge, 0.);
+  int k = 0;
+  for (int i = 1; i < 23; i++) { if (d >= DKN[i]) k = i; }
+  float f = clamp((d - DKN[k])/(DKN[k+1] - DKN[k]), 0., 1.);
+  float x = mix(SXK[ni*24 + k], SXK[ni*24 + k + 1], f);
+  float tv = clamp((r - .05)/.35, 0., 1.);
+  return cycH(x)*(1. - .2*tv*tv*(3. - 2.*tv));
+}
+vec2 shw(vec2 uv, float sh){ float rr = length(uv); return uv*max(rr - sh, 0.)/max(rr, 1e-4); }   /* v5s: shift radial origin outwards */
+void main(){
+  vec2 uv = (gl_FragCoord.xy - .5*res)/res.y;   // height units; frame is 9:16
+  float tt = t, r = length(uv);
+  vec3 col;
+  float k = uBeat.x, age = uBeat.y;
+  float core = .035;
+  if (sFlash.x > 0.){                               // FLASH: flat frames, +0 white, +1 black, +2 white
+    col = (floor(sFlash.y*60.+.5)==1.) ? vec3(0.) : vec3(.886,.941,.976); o=vec4(col,1.); return;
+  }
+  if (sIdle.x > 0.){                                // IDLE: disc on starfield
+    float D = .195 + .008*sin(tt*4.);
+    col = r < D+.008 ? disc(uv, D, tt) : stars();
+  } else if (sMid.x > 0.){                          // MID: v2c beat kicks over the moving mandala
+    float zoomJ = 1. + 1.4*exp(-age/5.);
+    float Rs[4] = float[4](.11,.145,.21,.09);
+    float sp[4] = float[4](1.10,.95,.80,1.29);
+    if (age < 4.){
+      int i = int(age);
+      col = halo(uv, Rs[i], .0, sp[i], core, tt, k);
+      float ed = mod(k,4.)!=0. ? 0. : i==1 ? .85 : i==2 ? .45 : 0.;
+      col *= 1. - ed*smoothstep(.22,.5,abs(uv.y));
+    } else {
+      float R = .145*exp(-(age-4.)/6.);
+      vec3 h = halo(uv, R, .0, 1.0, core*exp(-(age-4.)/10.), tt, k);
+      float w = smoothstep(4.,10.,age);
+      float inHalo = (1.-smoothstep(R*2.2, R*3.2, r)) * (1.-smoothstep(12.,17.,age));
+      vec3 m = petals(uv/zoomJ, tt*.9, tt*.3*(mod(k,2.)<1.?1.:-1.), boff(k), mod(k,2.)<1. ? 24. : 20.);
+      col = max(mix(m*w, h, inHalo*(1.-.6*w)), h*inHalo);
+    }
+  } else {
+    // FIELD: one radial field whose palette scrolls inward; each state adds its own phase so the sum is continuous
+    float n30s = floor(sStrobe.y*30. + .5);                      // strobe steps on 30 Hz frames ...
+    float sub  = fract(sStrobe.y*30. + .5);                      // ... plus a half-step at 60 Hz: no held/duplicated frames
+    float ySw = sSweep.y - (sSweep.x > 0. ? LDEL*smoothstep(1.55, 2.0, sSweep.y) : 0.);   /* v2m: late-halo curve delayed (dip ~f420, punch to f430) */
+    float prog = pow(clamp((ySw - 1.0)/1.367, 0., 1.), PEX); // ref: red field ~f420, white ~f428, cyan at the kick
+    float ph = (sSweep.y > 0. ? -.14 + .80*prog : 0.)         // sweep: ONE ordered pass blue>purple>red>orange>yellow>white>cyan
+             + 5.45*(n30s + .5*step(.5,sub))/30.                 // strobe: ~5.5 frames per cycle at 30 fps
+             + 5.45*floor(sDark.y*30.+.5)/30.                    // dark: palette keeps stepping (on the disc)
+             + 4.0*floor(sRestart.y*30.+.5)/30.;                  // restart: softer stepping (~4 cycles/s)
+    float R = .03, gain = 1.;
+    if (sSwell.x > 0.) R = max(mix(.0, .14, sqrt(prog)), .065*smoothstep(.15, 1.0, sSweep.y));              // swell: halo grows out of nothing after ~30 bright frames
+    if (sStrobe.x > 0.){                                         // strobe: white radius jumps per frame, sometimes gone
+      float j = h1(n30s*2. + step(.5,sub));
+      R = j < .18 ? .015 : .075*mix(.35, 1.6, j);               // some frames: white band collapses to the core (whiteR -> 0)
+      gWarp = 1.;
+    }
+    if (sDark.x > 0. || sRestart.x > 0.){                        // v5l DARK / RESTART: warm lattice disc on stars (ref 7.2-10 s), grows to fill the frame
+      float tR = sDark.y + sRestart.y;                            // 0 at 7.2 s
+      float D = 0.2270*exp(0.285*tR)*(1. + 0.110*pow(clamp((tR - 1.9)/.7, 0., 1.), 1.3));   /* v5s: disc growth after 9.1 s matched to the ref's measured edge radius */   /* v5s: disc size matched to the ref (7.2 s on only) */
+      D = mix(D, 1.6, smoothstep(9.000, 10.000, tR));
+      vec3 m = latDisc(uv, D, tR);
+      float fieldW = sRestart.x > 0. ? 0. : 1. - smoothstep(.05, .2, sDark.y);
+      float Rb = D*1.12 + .15*smoothstep(0., .04, sDark.y); vec3 bg = mix(stars(), washT(r, D*1.14, clamp(87 + int(floor(sDark.y*30. + .25)), 87, 90)), fieldW*smoothstep(Rb, Rb + .04, r));
+      bg *= smoothstep(D*1.04, D*1.12, r);
+      col = mix(bg, m, 1. - smoothstep(D*1.0, D*1.01, r));
+      { float ho = smoothstep(D*.99, D*1.01, r); col = gHB > 0. ? col + vec3(1.,.46,.12)*gHB*exp(-(r - D)/(0.045*D))*ho : col*(1. + gHB*ho); gHB = 0.; }   /* v5s: per-phase halo outside the disc (whole-frame vs disc luma) */
+    } else {
+      bool isBuild = sSweep.x > 0. && sStrobe.x <= 0. && sRestart.x <= 0.;
+      gBF = isBuild ? smoothstep(0., 0.150, sSweep.y) : 0.; gWV = isBuild ? 1. - smoothstep(0., 0.300, sSweep.y) : 0.; gTL = (isBuild && sSweep.y >= 0.) ? 1. - smoothstep(0., 0.400, sSweep.y) : 0.;   /* v5s: ramp into the build (soften the f19/20 jump) */   /* v5s: build-section petal star gate */
+      if (!isBuild){ col = halo(uv, R, -ph, 1.0, core, tt, 0.) * gain;   /* strobe/other: unchanged v2h path */
+        if (sStrobe.x > 0.){ int ni = clamp(int(floor(sStrobe.y*30. + .25)), 0, 90);      /* v5s: strobe rebuilt frame-by-frame from ref n431-n521 */
+          float Dv = SDD[ni];
+          float tq = sStrobe.y - 2.9;
+          float uu = clamp(sStrobe.y - 2.000, 0., 2.9 - 2.000);
+          col = washT(r, ni >= 87 ? Dv*1.14 : Dv, ni);
+          col *= mix(1., smoothstep(Dv*1.04, Dv*1.35, r), smoothstep(-0.040, 0., tq));
+          vec3 mm = mix(vec3(.56,.51,.60), vec3(.40,.36,.46), smoothstep(0., Dv, r));   /* grey disc (ref n431-490: small grey disc growing slowly) */
+          if (ni >= 60) mm = mix(mm, latDisc(uv, Dv, tq)*mix(0.400, 1., smoothstep(-.7, 0., tq)), smoothstep(0.100, 0.500, uu));   /* grey -> lattice from 6.3 s */
+          col = mix(col, mm, 1. - smoothstep(Dv*0.97, Dv*1.02, r)); } }
+      else {                                                         /* v2i build path only */
+        float cB = .0175;                                            /* halved core -> halo field starts at .033 */
+        float tw = smoothstep(1.80, 1.95, sSweep.y);                 /* ~f414-f418: halo takes over as before */
+        vec3 hl = halo(uv, R, -ph, 1.0, cB, tt, 0.) * gain * (1. - LGAIN*exp(-pow((sSweep.y - LPK)/.07, 2.)) - .20*exp(-pow((sSweep.y - 2.33)/.045, 2.)));   /* late-halo brightness trim around f425 */
+        float fade = 1. - smoothstep(1.55, 2.05, sSweep.y);
+        float wLate = fade*smoothstep(max(R*2.0, .036), max(R*3.2, .044) + .001, r);
+        float ringA = smoothstep(.60, .80, sSweep.y);           /* ring only from ~f380 */
+        gCY = smoothstep(.10, .34, sSweep.y); gPH = sSweep.y*0.900 + (1.010 - 0.900);   /* v5s: slower palette sweep, same phase at f390 */   /* v5s: f370/f390 field lands on blue/purple (ref corners dark purple there) */   /* v2p: ~1.3 cycles/s from ~f372 */
+        float zr = mix(r, pow(pow(abs(uv.x),4.) + pow(abs(uv.y),4.), .25)*1.02, .92*ringA);   /* v2p: squarer (L4) dark zone */
+        float wEarly0 = smoothstep(.040 + .034*ringA, .072 + .030*ringA, zr);   /* petals pushed out to ~2x core radius+ */   /* dark gap before the petals */   /* clear dark-navy zone round the core */
+        float wgt = 0.;
+        float dkr = smoothstep(.70, 1.0, sSweep.y);   /* v2o: darkening starts earlier (f380 ~17% blue) */                 /* f380 -> f390 darkening ... */
+        gBK = 1. + -0.030*(1. - smoothstep(.25,.55,sSweep.y)) - 0.030*smoothstep(.45,.7,sSweep.y) - 0.550*dkr; gIK = 0.050*dkr;   /* v2p: navy floor darkens earlier -> blue ~25/17/9 */   /* v2n: lifted navy floor */
+        gEA = clamp(-sSweep.y/1.930, 0., 1.); gEA = gEA*gEA*(3. - 2.*gEA); { float tq0 = sSweep.y + 1.9333; float fk[8] = float[8](1.35,1.25,1.12,1.02,.96,.92,.92,1.); float ft[8] = float[8](0.,.3,.6,.9,1.2,1.5,1.8,1.9333); gFN = fk[7]; for (int i=0;i<7;i++) if (tq0 <= ft[i+1]) { gFN = mix(fk[i], fk[i+1], clamp((tq0 - ft[i])/(ft[i+1]-ft[i]), 0., 1.)); break; } gFN = mix(gFN, 1.095, 1.000); }   /* v5s: fineness schedule fitted to the ref radial frequency */   /* v5s: flattened (its slope drove most of the 0-2 s native motion: lag-1 MAD 58 vs ref 22) */   /* v5s: 0-1.93 s */
+        float yz = sSweep.y < 0. ? 0.400*sSweep.y + 0.300*(max(sSweep.y + 1.0, 0.) - 1.) : sSweep.y*0.600;   /* v5s: a little more drift in 1-2 s only (0-1 s native match kept) */   /* v5s: slower build drift (2-3 s MAD toward ref 55); slower 0-2 s drift (native lag-1 MAD 58 vs ref 22) */   /* v5s: gentler 0-2 s drift (MAD toward ref 63/58) */   /* v5s: slower drift before 1.93 s (ref 0-2 s motion is gentler) */
+        vec3 m = petalsSN(uv, .92*yz + .4, .35*yz, NPO);
+        float wEarly = smoothstep(.040 + 0.020*ringA, .072 + 0.012*ringA, zr + 0.080*ringA*(dot(m, vec3(.3,.5,.2)) - .30) + 0.030*ringA*(h21(vec2(floor(atan(uv.y,uv.x)*4.0), 3.)) - .5));   /* v5s: wider irregular navy zone at f390 */   /* v2p: petal silhouettes poke into the dark zone -> irregular */
+        wgt = mix(wEarly, wLate, tw);
+        float L = dot(m, vec3(.3,.5,.2)) / .74;
+        vec3 red = vec3(min(1., L*1.45), L*L*.38, L*L*L*.17);
+        float rc = mix(1.2, -.1, smoothstep(.4, 1.9, sSweep.y));
+        m = mix(m, red, smoothstep(rc-.12, rc+.12, r));
+        { vec3 T = cycT(gPH); const vec3 W7 = vec3(.2126,.7152,.0722);      /* v2p: whole-field palette sweep, Rec.709 luma kept (grey fill on dark hues), white tips protected */
+          float lm = dot(m, W7); lm = mix(lm, max(lm, 0.00), gCY*smoothstep(.42, .55, r)); float lT = max(dot(T, W7), .05);
+          vec3 rs = T*min(lm/lT, 1./max(T.r, max(T.g, T.b)));
+          rs += (lm - dot(rs, W7))*.62;
+          rs = mix(rs, T, smoothstep(.42, .55, r));   /* v5s: outer field takes the palette colour itself (dark purple stays dark) */
+          float keep = smoothstep(.70, .92, min(m.r, min(m.g, m.b)));
+          vec3 fld = mix(m, clamp(rs, 0., 1.), gCY*(.04 + .96*smoothstep(.40, .54, r))*(1.-keep));
+          m = mix(fld, m, smoothstep(0.550, 1.100, gCVa)*(1. - smoothstep(0.480, 0.600, r)));   /* v5s: fuller cells -> later sweep gate (keeps corner cycle) */ }                  /* v5s: sweep on field + gaps only, petal bodies unswept */
+        vec4 rg = buildRing(r);
+        rg.a *= ringA;
+        vec3 early = mix((vec3(.03,.09,.44) + .22*m)*mix(1., 0.190, ringA), m, wEarly);   /* v2p: bluer navy, not black */   /* dark navy zone at f390 */   /* dim royal-blue zone, faint petal ghosts, soft edge */
+        early = mix(early, rg.rgb, rg.a*(1.-wEarly));
+        vec3 late = mix(hl, m, wLate);
+        col = mix(early, late, tw);
+        { float yy = sSweep.y;        /* v2p: luma shaping through the sweep (f370 .33 .. f416 1.87) */
+          float lg = yy < .67 ? mix(0.11, 0.05, smoothstep(.33,.67,yy)) : yy < 1.0 ? mix(0.05, 0.34, smoothstep(.67,1.,yy)) : yy < 1.33 ? mix(0.34, 0.2, smoothstep(1.,1.33,yy)) : yy < 1.53 ? mix(0.2, 0.12, smoothstep(1.33,1.53,yy)) : yy < 1.8 ? mix(0.12, 0.07, smoothstep(1.53,1.8,yy)) : 0.07*(1. - smoothstep(1.83,1.97,yy));
+          col *= 1. + lg*(1.-tw); }
+        col *= 1. + DIPB*exp(-pow((sSweep.y - 1.97)/.075, 2.)) + .58*exp(-pow((sSweep.y - 2.083)/.033, 2.)) + .22*exp(-pow((sSweep.y - 1.48)/.15, 2.)) - .03*exp(-pow((sSweep.y - 1.83)/.07, 2.)) + 0.160*exp(-pow((sSweep.y - 2.0)/.035, 2.)) + 0.080*exp(-pow((sSweep.y - 1.720)/0.120, 2.)) + 0.045*exp(-pow((sSweep.y - 2.200)/.025, 2.)) + 0.080*exp(-pow((sSweep.y - 1.450)/0.250, 2.)) + 0.180*exp(-pow((sSweep.y - 1.860)/0.070, 2.));   /* v5s: f426 lift, f380-406 trim, f416 lift */   /* v5s: f410-417 trim */   /* v2p: trim f413-416 */   /* v2o: lift f422-f423 */   /* v2n: shallower f417-f421 dip */
+        col *= 1. - 0.450*smoothstep(.030, .034, r)*(1. - smoothstep(.037, .042, r))*(1. - smoothstep(.5, .9, sSweep.y))*(1. - tw);   /* v5s: dark core round the hub at f20-25 (ref darkcore .14) */
+        col *= mix(1., 0.870*(1. - 0.800*(1. - smoothstep(.12, 0.400, max(col.r, max(col.g, col.b))))), (1. - tw)*smoothstep(0.0, 0.25, sSweep.y));   /* v5s: 2-4 s darker, dark gaps back */
+        { float ra = smoothstep(1.000, 1.200, sSweep.y)*(1. - tw); float q = r/(0.78*(1. + 1.600*max(sSweep.y - 1.27, 0.)));   /* v5s: crisp ref hub ring (n400-412): dark gap, blue, white-cyan, yellow, orange, red, expanding */
+          col = mix(col, col*0.550, ra*(1. - smoothstep(.095, .13, q)));   /* v5s: lighter surround (f35 core .34 vs ref .11) */
+          col = mix(col, vec3(.55,.03,.02), ra*exp(-pow((q - .092)/.018, 2.)));
+          col = mix(col, vec3(1.,.45,.04), ra*exp(-pow((q - .078)/.008, 2.)));
+          col = mix(col, vec3(1.,.85,.25), ra*exp(-pow((q - .069)/.004, 2.)));
+          col = mix(col, vec3(.85,1.,1.), ra*exp(-pow((q - .062)/.004, 2.)));
+          col = mix(col, vec3(.05,.20,.95), ra*max(exp(-pow((q - .053)/.006, 2.)), smoothstep(.040, .046, q)*(1. - smoothstep(.052, .058, q))));
+          col = mix(col, vec3(.04,.0,.02), ra*exp(-pow((q - .042)/.003, 2.))); }
+        vec4 bc = buildCore(r);
+        col = mix(col, bc.rgb, bc.a);
+      }
+    }
+  }
+  col += (bayer4(gl_FragCoord.xy) - .5)/255.;
+  o = vec4(clamp(col,0.,1.),1.);
+}`;
+// ---- drivers -------------------------------------------------------------------------------------------------------
+const ST = ['idle','mid','sweep','swell','strobe','dark','restart','flash'];
+// 10 s loop retimed to punch3.mp4: build f360-430, strobe f431-517, dark f518-535, restart f536+ (kick f431 <-> 4.3 s)
+export function DEFAULT_DRIVER(t){
+  const L=10, tl=((t%L)+L)%L, S={}; for(const k of ST) S[k]=[0,0];
+  const TB=1.9333, TK=4.3, TH=7.2, TD=7.8, FL=9.5;
+  const beatT=tl-1.0, k=Math.floor(beatT/0.5), age=Math.round((beatT-k*0.5)*60);
+  if (tl<TB){ S.sweep=[1, tl-TB]; }                                 // v5s: 0-1.93 s is the same crossing lattice as the build, just earlier
+  else if (tl<TK){ const b=(tl-TB)/(TK-TB); S.sweep=[1,tl-TB]; S.swell=[b*b,tl-TB]; }
+  else { S.sweep=[0,TK-TB];                                       // finished states hold their local time so phases stay continuous
+    if (tl<TH) S.strobe=[1,tl-TK];
+    else { S.strobe=[0,TH-TK];
+      if (tl<TD) S.dark=[1,tl-TH];
+      else { S.dark=[0,TD-TH]; S.restart=[Math.min(1,(tl-TD)/0.8),tl-TD]; } } }
+  /* v5s: no flat flash (ref has none) */                    // flat flash only at the end of restart (outside ref window)
+  return {...S, beat:[k,age]};
+}
+let DRIVER = DEFAULT_DRIVER;
+export function setDriver(fn){ DRIVER = fn || DEFAULT_DRIVER; }
+export function start(canvas){
+  const gl = canvas.getContext('webgl2',{preserveDrawingBuffer:true, antialias:false});
+  const sh=(ty,src)=>{const s=gl.createShader(ty);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;};
+  const pr=gl.createProgram(); gl.attachShader(pr,sh(gl.VERTEX_SHADER,VS)); gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,FS)); gl.linkProgram(pr);
+  if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+  gl.useProgram(pr);
+  const b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+  const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
+  const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
+  const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
+  function render(t){
+    const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.uniform2f(U.res,canvas.width,canvas.height); gl.uniform1f(U.t,tq); gl.uniform1f(U.fr,fr);
+    const D=DRIVER(tq); for(const k of ST){ const v=D[k]||[0,0]; gl.uniform2f(SU[k],v[0],v[1]); } gl.uniform2f(U.beat,(D.beat||[0,0])[0],(D.beat||[0,0])[1]);
+    window.__state=D;
+    gl.drawArrays(gl.TRIANGLES,0,3); gl.finish();
+    return fr;
+  }
+  let manual=false, t0=null;
+  window.__drive=(fn)=>setDriver(fn); window.__setDriver=window.__drive;
+  window.__setTime=(t)=>{manual=true; return render(t);};
+  window.__frame=(n)=>{manual=true; return render(n/FPS);};
+  const now=()=> (window.__vt!=null&&window.__vt>0)?window.__vt:performance.now();
+  (function loop(){ if(!manual){ if(t0==null)t0=now(); render((now()-t0)/1000); } requestAnimationFrame(loop); })();
+  window.__ready=true;
+  return {render};
+}
