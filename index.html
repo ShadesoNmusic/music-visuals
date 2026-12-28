@@ -48,6 +48,34 @@
   #dragveil{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:9;font-size:18px;letter-spacing:.3px}
   #dragveil.on{display:flex}
   @media (max-width:480px){#vol{width:60px}.card{padding:22px 16px 18px}}
+  .txt{min-height:44px;display:inline-flex;align-items:center;justify-content:center}
+  .txt:disabled,.ic:disabled,.primary:disabled{opacity:.4;cursor:default}
+  #dl{font-weight:600}
+  #dlpanel{position:fixed;left:50%;bottom:calc(max(16px,env(safe-area-inset-bottom)) + 118px);transform:translateX(-50%);width:min(520px,calc(100vw - 20px));border-radius:18px;padding:12px;z-index:7;display:none}
+  #dlpanel.on{display:block}
+  #dlpanel .ttl{font-size:13px;font-weight:600;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
+  #dlpanel .ttl button{width:44px;height:44px;margin:-10px -10px -10px 0;border-radius:50%;font-size:20px;color:#c3cadb}
+  .dlbtns{display:flex;gap:8px;flex-wrap:wrap}
+  .dlbtns button{flex:1 1 140px;min-height:44px;border-radius:12px;font-size:14px;font-weight:600;padding:10px 12px}
+  .dlbtns .sec{background:rgba(255,255,255,.10)}
+  .dlbtns .stop{background:linear-gradient(135deg,#ff3b4e,#ff7a3b);color:#fff}
+  #dlmsg{margin:8px 0 0;font-size:12px;color:#aeb7cb;min-height:16px}
+  #dlmsg.err{color:#ff8a8a}
+  #dlshare{display:none;margin-top:8px;min-height:44px;align-items:center;justify-content:center;border-radius:12px;background:rgba(255,255,255,.10);font-size:14px;font-weight:600;color:#e8ecf5;text-decoration:none}
+  #dlshare.on{display:flex}
+  #recbadge{position:fixed;top:max(14px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:8;display:none;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;font-size:13px;font-weight:700;letter-spacing:.6px;font-variant-numeric:tabular-nums;pointer-events:none}
+  #recbadge.on{display:flex}
+  #recbadge i{width:10px;height:10px;border-radius:50%;background:#ff3b4e;animation:recpulse 1s infinite}
+  @keyframes recpulse{50%{opacity:.25}}
+  #pwmodal{position:fixed;inset:0;display:none;align-items:center;justify-content:center;padding:20px;background:rgba(0,0,0,.5);z-index:10}
+  #pwmodal.on{display:flex}
+  #pwmodal .card{width:min(360px,100%)}
+  #pw{width:100%;min-height:48px;border-radius:12px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.06);color:#fff;font-size:20px;letter-spacing:6px;text-align:center;outline:none;padding:8px 12px}
+  #pw:focus{border-color:#7fd3ff}
+  #pwerr{margin:8px 0 0;font-size:13px;color:#ff8a8a;min-height:18px}
+  .pwrow{display:flex;gap:8px;margin-top:12px}
+  .pwrow button{flex:1;min-height:44px;border-radius:12px;font-size:14px;font-weight:600}
+  .pwrow .cancel{background:rgba(255,255,255,.10)}
 </style></head>
 <body>
 <canvas id="c" width="540" height="960"></canvas>
@@ -79,15 +107,41 @@
     <span id="title"></span>
     <button id="mute" class="ic" aria-label="Mute" style="width:32px;height:32px"></button>
     <input id="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    <button id="dl" class="txt" disabled>Download</button>
     <button id="load" class="txt">Load Track</button>
     <button id="fs" class="ic" aria-label="Fullscreen" style="width:32px;height:32px"></button>
   </div>
 </div>
 <div id="dragveil">Drop to load track</div>
+
+<div id="recbadge" class="glass" aria-live="polite"><i></i><span>REC</span><span id="rectime">0:00</span></div>
+
+<div id="dlpanel" class="glass" role="dialog" aria-label="Download video">
+  <div class="ttl"><span>Download video + audio</span><button id="dlclose" aria-label="Close">&times;</button></div>
+  <div class="dlbtns" id="dlchoose">
+    <button id="recfull" class="primary">Record Full Track</button>
+    <button id="rechere" class="sec">Record From Here</button>
+  </div>
+  <div class="dlbtns" id="dlrec" style="display:none">
+    <button id="recstop" class="stop">Stop &amp; Save</button>
+  </div>
+  <p id="dlmsg">Recording happens in real time while the track plays. Keep this tab visible.</p>
+  <a id="dlshare" target="_blank" rel="noopener">Open / Share video</a>
+</div>
+
+<div id="pwmodal" role="dialog" aria-modal="true" aria-label="Download password">
+  <form class="card glass" id="pwform" autocomplete="off">
+    <h1>Download locked</h1>
+    <p class="sub">Enter the password to export the video.</p>
+    <input id="pw" type="password" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Password">
+    <p id="pwerr" aria-live="polite"></p>
+    <div class="pwrow"><button type="button" class="cancel" id="pwcancel">Cancel</button><button type="submit" class="primary" id="pwok">Unlock</button></div>
+  </form>
+</div>
 <input id="file2" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg" hidden>
 
 <script type="module">
-import { start, setDriver } from './visual.burning-sky.v4.js?v=stage1';
+import { start, setDriver } from './visual.stage2.js?v=stage2';
 import { analyzeAudioBuffer, makeDriver, FPS } from './stage1-audio-analyzer.js';
 
 const $ = id => document.getElementById(id);
@@ -136,7 +190,7 @@ function play(from){
   if (offset >= duration - 0.01) offset = 0;
   src = ctx.createBufferSource(); src.buffer = buffer; src.connect(gain);
   const s = src;
-  src.onended = () => { if (src === s && playing){ playing = false; offset = duration; updatePlayIcon(); } };
+  src.onended = () => { if (src === s && playing){ playing = false; offset = duration; updatePlayIcon(); if (recording) finishRecording('end'); } };
   startedAt = ctx.currentTime;
   src.start(0, offset);
   playing = true; updatePlayIcon();
@@ -164,6 +218,7 @@ function setProgress(f){ prog.classList.toggle('on', f != null); progBar.style.w
 
 async function loadFile(file){
   if (!file) return;
+  if (recording){ dlMsg('Stop the recording before loading another track.', true); return; }
   ensureCtx();                       // user gesture: unlock audio on iOS
   pause();
   trackName = file.name || 'track';
@@ -192,6 +247,7 @@ async function loadFile(file){
       position, seek: (t)=>{ seek(t); window.__setTime(position()); }, play: ()=>play(), pause,
       summary: summarize(res) };
     $('title').textContent = trackName;
+    $('dl').disabled = false; resetExportUi();
     $('dur').textContent = fmt(duration);
     setStatus(''); setProgress(null);
     landing.classList.add('hidden');
@@ -223,6 +279,7 @@ window.addEventListener('dragleave', e => { e.preventDefault(); dragDepth = Math
 window.addEventListener('drop', e => {
   e.preventDefault(); dragDepth = 0; veil.classList.remove('on'); $('drop').classList.remove('over');
   const files = e.dataTransfer && e.dataTransfer.files;
+  if (recording){ dlMsg('Stop the recording before loading another track.', true); return; }
   if (files && files.length) loadFile(files[0]);
 });
 
@@ -255,8 +312,8 @@ function updateMuteIcon(){ $('mute').innerHTML = (muted || volume === 0) ? ICON.
 updatePlayIcon(); updateMuteIcon(); $('fs').innerHTML = ICON.fs;
 
 $('play').addEventListener('click', () => { if (!buffer) return; ensureCtx(); if (playing) pause(); else play(); showHud(); });
-$('seek').addEventListener('input', e => { seeking = true; hudPinned = true; const t = (+e.target.value / 1000) * duration; $('cur').textContent = fmt(t); if (!playing) { offset = t; } });
-$('seek').addEventListener('change', e => { const t = (+e.target.value / 1000) * duration; seeking = false; hudPinned = false; seek(t); showHud(); });
+$('seek').addEventListener('input', e => { if (recording) return; seeking = true; hudPinned = true; const t = (+e.target.value / 1000) * duration; $('cur').textContent = fmt(t); if (!playing) { offset = t; } });
+$('seek').addEventListener('change', e => { if (recording){ seeking = false; return; } const t = (+e.target.value / 1000) * duration; seeking = false; hudPinned = false; seek(t); showHud(); });
 $('vol').addEventListener('input', e => { volume = +e.target.value; muted = false; applyVol(); });
 $('mute').addEventListener('click', () => { muted = !muted; applyVol(); });
 function applyVol(){ if (gain) gain.gain.value = muted ? 0 : volume; updateMuteIcon(); showHud(); }
@@ -277,10 +334,171 @@ window.addEventListener('pointerdown', e => { if (!hud.contains(e.target) && buf
 window.addEventListener('keydown', e => {
   if (!buffer) return;
   if (e.code === 'Space'){ e.preventDefault(); if (playing) pause(); else { ensureCtx(); play(); } }
+  else if ((e.code === 'ArrowRight' || e.code === 'ArrowLeft') && recording) { /* scrubbing blocked while recording */ }
   else if (e.code === 'ArrowRight') seek(position() + 5);
   else if (e.code === 'ArrowLeft') seek(position() - 5);
   showHud();
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume().catch(()=>{}); });
+
+// ---------- password-gated download (video + audio export) ----------
+// Client-side check only: a light deterrent on a public static site, not real security.
+const DL_HASH = 'c2eb7898bb6771503ffee5d0c722e5b561fe480edbc30141880a1cdf1e5b1cf6';
+const DL_KEY = 'stage1-dl-unlocked';
+function sha256Fallback(str){
+  const K = new Uint32Array([0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2]);
+  const H = new Uint32Array([0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19]);
+  const msg = new TextEncoder().encode(str), l = msg.length, n = (((l + 8) >> 6) + 1) << 6;
+  const m = new Uint8Array(n); m.set(msg); m[l] = 0x80;
+  const dv = new DataView(m.buffer); dv.setUint32(n - 4, (l * 8) >>> 0); dv.setUint32(n - 8, Math.floor(l / 0x20000000));
+  const W = new Uint32Array(64), rr = (x, k) => (x >>> k) | (x << (32 - k));
+  for (let o = 0; o < n; o += 64){
+    for (let i = 0; i < 16; i++) W[i] = dv.getUint32(o + i * 4);
+    for (let i = 16; i < 64; i++){ const a = W[i-15], b = W[i-2]; W[i] = (W[i-16] + (rr(a,7) ^ rr(a,18) ^ (a >>> 3)) + W[i-7] + (rr(b,17) ^ rr(b,19) ^ (b >>> 10))) >>> 0; }
+    let [a,b,c,d,e,f,g,h] = H;
+    for (let i = 0; i < 64; i++){
+      const t1 = (h + (rr(e,6) ^ rr(e,11) ^ rr(e,25)) + ((e & f) ^ (~e & g)) + K[i] + W[i]) >>> 0;
+      const t2 = ((rr(a,2) ^ rr(a,13) ^ rr(a,22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0;
+      h = g; g = f; f = e; e = (d + t1) >>> 0; d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+    }
+    H[0]+=a; H[1]+=b; H[2]+=c; H[3]+=d; H[4]+=e; H[5]+=f; H[6]+=g; H[7]+=h;
+  }
+  return Array.from(H, x => (x >>> 0).toString(16).padStart(8, '0')).join('');
+}
+async function sha256Hex(str){
+  try {
+    if (window.crypto && crypto.subtle && crypto.subtle.digest){
+      const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return Array.from(new Uint8Array(h), x => x.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (e) { /* fall through to pure-JS */ }
+  return sha256Fallback(str);
+}
+function isUnlocked(){ try { return sessionStorage.getItem(DL_KEY) === DL_HASH; } catch (e) { return memUnlocked; } }
+let memUnlocked = false;
+function setUnlocked(){ memUnlocked = true; try { sessionStorage.setItem(DL_KEY, DL_HASH); } catch (e) {} }
+
+const dlPanel = $('dlpanel'), pwModal = $('pwmodal');
+function dlMsg(msg, err=false){ const m = $('dlmsg'); m.textContent = msg; m.classList.toggle('err', !!err); if (msg && !dlPanel.classList.contains('on') && recording) $('recbadge').title = msg; }
+function openDlPanel(){ dlPanel.classList.add('on'); hudPinned = recording; showHud(true); }
+function closeDlPanel(){ if (recording) return; dlPanel.classList.remove('on'); hudPinned = false; showHud(); }
+function openPw(){
+  $('pw').value = ''; $('pwerr').textContent = '';
+  pwModal.classList.add('on'); hudPinned = true;
+  setTimeout(() => $('pw').focus(), 50);
+}
+function closePw(){ pwModal.classList.remove('on'); hudPinned = false; showHud(); }
+$('dl').addEventListener('click', () => {
+  if (!buffer) return;
+  ensureCtx();
+  if (recording || dlPanel.classList.contains('on')) { openDlPanel(); return; }
+  if (isUnlocked()) openDlPanel(); else openPw();
+});
+$('dlclose').addEventListener('click', closeDlPanel);
+$('pwcancel').addEventListener('click', closePw);
+pwModal.addEventListener('pointerdown', e => { if (e.target === pwModal) closePw(); });
+$('pwform').addEventListener('submit', async e => {
+  e.preventDefault();
+  const v = $('pw').value;
+  const h = await sha256Hex(v);
+  if (h === DL_HASH){ setUnlocked(); closePw(); openDlPanel(); }
+  else { $('pwerr').textContent = 'Wrong password. Please try again.'; $('pw').value = ''; $('pw').focus(); }
+});
+
+// recording state
+let recording = false, recorder = null, recChunks = [], recDest = null, recStream = null, recMime = '', recStartPos = 0, recWall0 = 0, recTimer = null, lastBlobUrl = null;
+const MIME_PREFS = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
+function pickMime(){
+  if (typeof MediaRecorder === 'undefined') return null;
+  for (const m of MIME_PREFS){ try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) {} }
+  return '';
+}
+function exportSupportError(){
+  if (typeof MediaRecorder === 'undefined') return 'Video export is not supported in this browser (MediaRecorder missing). Try a newer Safari, Chrome or Edge.';
+  if (!canvas.captureStream) return 'Video export is not supported in this browser (canvas capture missing). Try a newer Safari, Chrome or Edge.';
+  if (pickMime() === null) return 'Video export is not supported in this browser.';
+  return null;
+}
+function setRecordingUi(on){
+  $('dlchoose').style.display = on ? 'none' : 'flex';
+  $('dlrec').style.display = on ? 'flex' : 'none';
+  $('recbadge').classList.toggle('on', on);
+  $('seek').disabled = on; $('load').disabled = on;
+  $('dlclose').style.visibility = on ? 'hidden' : 'visible';
+  hudPinned = on;
+}
+function fmtRec(t){ t = Math.max(0, t); const m = Math.floor(t / 60), s = Math.floor(t % 60); return m + ':' + String(s).padStart(2, '0'); }
+function startRecording(fromStart){
+  if (recording || !buffer) return;
+  const err = exportSupportError();
+  if (err){ dlMsg(err, true); return; }
+  ensureCtx();
+  $('dlshare').classList.remove('on');
+  try {
+    if (!recDest){ recDest = ctx.createMediaStreamDestination(); gain.connect(recDest); }   // parallel tap after the volume gain: speakers unchanged, no double gain
+    const vstream = canvas.captureStream(30);
+    recStream = new MediaStream([...vstream.getVideoTracks(), ...recDest.stream.getAudioTracks()]);
+    recMime = pickMime();
+    const opts = { videoBitsPerSecond: 8000000, audioBitsPerSecond: 192000 };
+    if (recMime) opts.mimeType = recMime;
+    recorder = new MediaRecorder(recStream, opts);
+  } catch (e) {
+    dlMsg('Could not start recording: ' + (e && e.message || e), true); return;
+  }
+  recChunks = [];
+  recorder.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+  recorder.onerror = e => { dlMsg('Recording error: ' + (e.error && e.error.message || 'unknown'), true); };
+  recorder.onstop = () => saveRecording();
+  if (fromStart) { offset = 0; }
+  recStartPos = position();
+  recording = true;
+  setRecordingUi(true);
+  play(recStartPos);
+  try { recorder.start(250); } catch (e) { recording = false; setRecordingUi(false); dlMsg('Could not start recording: ' + (e && e.message || e), true); return; }
+  recWall0 = performance.now();
+  $('rectime').textContent = '0:00';
+  clearInterval(recTimer);
+  recTimer = setInterval(() => {
+    $('rectime').textContent = fmtRec((performance.now() - recWall0) / 1000);
+    if (recording && !playing && position() >= duration - 0.05) finishRecording('end');
+  }, 200);
+  dlMsg('Recording… the video saves automatically when the track ends.');
+  showHud(true);
+}
+function finishRecording(why){
+  if (!recording || !recorder) return;
+  recording = false;
+  clearInterval(recTimer);
+  if (why === 'end') pause();
+  try { if (recorder.state !== 'inactive') recorder.stop(); } catch (e) {}
+  for (const t of (recStream ? recStream.getVideoTracks() : [])) { try { t.stop(); } catch (e) {} }
+  dlMsg('Finishing video…');
+}
+function saveRecording(){
+  setRecordingUi(false); hudPinned = false;
+  const type = (recorder && recorder.mimeType) || recMime || 'video/webm';
+  const blob = new Blob(recChunks, { type });
+  recChunks = [];
+  if (!blob.size){ dlMsg('Recording produced no data. Please try again.', true); return; }
+  const ext = /mp4/i.test(type) ? 'mp4' : 'webm';
+  const base = (trackName || 'track').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'track';
+  const filename = base + '-visualizer.' + ext;
+  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+  lastBlobUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = lastBlobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
+  document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+  const share = $('dlshare'); share.href = lastBlobUrl; share.classList.add('on');
+  share.textContent = 'Open / Share video (' + filename + ')';
+  dlMsg('Saved ' + filename + ' (' + (blob.size / 1048576).toFixed(1) + ' MB). If the download did not start, use "Open / Share video" and save it from there.');
+  window.__stage1Export = { blob, filename, mime: type, size: blob.size, url: lastBlobUrl };
+  openDlPanel();
+}
+function resetExportUi(){ if (recording) return; $('dlshare').classList.remove('on'); dlMsg('Recording happens in real time while the track plays. Keep this tab visible.'); }
+$('recfull').addEventListener('click', () => startRecording(true));
+$('rechere').addEventListener('click', () => startRecording(false));
+$('recstop').addEventListener('click', () => finishRecording('manual'));
+window.addEventListener('beforeunload', e => { if (recording){ e.preventDefault(); e.returnValue = ''; } });
+
 </script>
 </body></html>

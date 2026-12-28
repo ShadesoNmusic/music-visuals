@@ -496,10 +496,18 @@ export async function analyzeAudioBuffer(buffer, onProgress = () => {}) {
   for (let i = 0; i < snapped.length - 1; i++) { const a = snapped[i], b = snapped[i + 1]; segs.push({ f0: a, f1: b, t0: a / FPS, t1: b / FPS, rms: mean(rms_n, a, b), sub: mean(bands.sub, a, b), low: mean(bands.lowMid, a, b) }); }
   const energy = segs.map(s => 0.45 * s.rms + 0.40 * s.sub + 0.15 * s.low);
   const emax = Math.max(...energy, 1e-9), n = segs.length;
+  // Stage 2: drop/peak classification relative to this track's own energy distribution.
+  // Only segments whose energy sits in the top ~30% of the track's duration count as drop/peak
+  // (Stage 1 used e >= 0.78 * max, which labelled most of a loud, heavily limited track as drop).
+  const segDur = segs.map(s => s.t1 - s.t0), totDur = segDur.reduce((a, b) => a + b, 0);
+  const order = energy.map((e, i) => i).sort((a, b) => energy[b] - energy[a]);
+  let acc = 0, thr = energy[order[0]];
+  for (const i of order) { thr = energy[i]; acc += segDur[i]; if (acc >= 0.27 * totDur) break; }
+  const eTop = energy[order[0]], eFloor = percentile(energy, 50);
   const labels = segs.map((s, i) => {
     const e = energy[i] / emax;
     if (i === 0) return 'intro';
-    if (e >= 0.78 && s.sub > 0.45) return 'drop';
+    if (energy[i] >= thr && energy[i] >= eFloor && s.sub > 0.30 && e >= 0.55) return 'drop';
     if (s.t1 > dur - 10 && e < 0.8) return 'outro';
     if (e < 0.55 && s.sub < 0.30) return 'breakdown';
     return 'verse';
@@ -612,20 +620,63 @@ export function buildScene(data) {
   { let depth = 0;
     for (let i = 0; i < N; i++) {
       const prog = F.sectionProgress[i];
-      let v = 0.42 * W.wIntro[i] + 0.62 * W.wVerse[i] + (0.70 + 1.10 * prog) * W.wBuild[i] + 1.35 * W.wDrop[i] + 0.20 * W.wBreak[i] + 0.42 * W.wOutro[i];
+      let v = 0.42 * W.wIntro[i] + 0.62 * W.wVerse[i] + (0.70 + 1.10 * prog) * W.wBuild[i] + 1.35 * W.wDrop[i] + 0.62 * W.wBreak[i] + 0.42 * W.wOutro[i];   // Stage 2: faster breakdown flow (was 0.20)
       v *= 1.0 - 0.72 * inhale[i];
       v += 1.60 * explode[i];
       v += (0.35 + 1.25 * W.wDrop[i]) * F.kick[i];
       v = Math.max(v, 0.05);
       travelVel[i] = v; depth += v / AFPS; travelDepth[i] = depth;
     } }
-  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts };
+  // ---- Stage 2: drop palette plan. 0 = signature blue/gold (biggest peak drop only), then rotate 1 crimson/ember, 2 cyan/violet, 3 orange/indigo ----
+  const palNames = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
+  const palette = new Uint8Array(N);
+  const dropPalettePlan = [];
+  {
+    const drops = data.sections.filter((s, i) => s.label === 'drop' && (i === 0 || data.sections[i - 1].label !== 'drop'));
+    const score = drops.map(s => {
+      const b = Math.max(s.f0 + 1, s.f1);
+      return percentile(Array.from(F.sectionEnergy.slice(s.f0, b)), 90) + 0.15 * percentile(Array.from(F.sub.slice(s.f0, b)), 90);
+    });
+    let best = 0; score.forEach((v, i) => { if (v > score[best]) best = i; });
+    let rot = 0;
+    drops.forEach((s, i) => {
+      let p;
+      if (i === best || (drops.length > 2 && score[i] >= score[best] * 0.985)) p = 0;
+      else { p = 1 + (rot % 3); rot++; }
+      dropPalettePlan.push({ start: s.start, end: s.end, score: Math.round(score[i] * 1000) / 1000, palette: palNames[p] });
+      const f0 = Math.max(0, Math.round((s.start - 0.10) * AFPS));
+      for (let k = f0; k < s.f1; k++) palette[k] = p;
+    });
+    // non-drop frames carry the upcoming drop's palette so the crossfade into a drop already has its colours
+    let next = -1;
+    for (let k = N - 1; k >= 0; k--) {
+      if (lab2[k] === 'drop') next = palette[k];
+      else if (next >= 0) palette[k] = next;
+    }
+  }
+  // ---- Stage 2: beat-stepped lotus rotation: +20 degrees per beat, smoothstep ratchet over the first 45% of each beat ----
+  const lotusRot = new Float64Array(N);
+  const STEP = 20 * Math.PI / 180;
+  for (let i = 0; i < N; i++) {
+    const bn = F.barIndex[i] * 4 + F.beatInBar[i];
+    const u = Math.min(1, Math.max(0, F.beatPhase[i] / 0.45));
+    const e = u * u * (3 - 2 * u);
+    lotusRot[i] = (bn + e) * STEP;
+  }
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot };
 }
 
 // driver(t): same keys as burningSkyDriver in burning-sky-v4.html
 export function makeDriver(data, scene) {
   const F = data.frames, N = data.frameCount, AFPS = data.fps;
   const { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelDepth, travelVel } = scene;
+  // Stage 2: smoothed palette weights (~0.5 s crossfade where the palette changes between drops)
+  const palW = [0, 1, 2, 3].map(k => {
+    const raw = new Float64Array(N); if (scene.palette) for (let i = 0; i < N; i++) raw[i] = scene.palette[i] === k ? 1 : 0; else raw.fill(k === 0 ? 1 : 0);
+    const rad = Math.round(0.25 * AFPS), out = new Float64Array(N);
+    for (let i = 0; i < N; i++) { let s = 0, c = 0; for (let j = -rad; j <= rad; j++) { const q = Math.min(N - 1, Math.max(0, i + j)); const w = 1 - Math.abs(j) / (rad + 1); s += raw[q] * w; c += w; } out[i] = s / c; }
+    return out;
+  });
   const lerp = (a, x) => { const i0 = Math.floor(x), f = x - i0; const c = i => a[Math.max(0, Math.min(N - 1, i))]; return c(i0) * (1 - f) + c(i0 + 1) * f; };
   const nearest = i => Math.max(0, Math.min(N - 1, i));
   return function driver(t) {
@@ -639,6 +690,9 @@ export function makeDriver(data, scene) {
       downbeat: dbp[i], outroFade: outroFade3[i], inhale: inhale[i], explode: explode[i], swap: swapE[i], outroHold: outroHold[i],
       section: F.section[i], barIndex: F.barIndex[i], isDownbeat: F.isDownbeat[i],
       travel: lerp(travelDepth, x), travelVel: travelVel[i],
+      palette: scene.palette ? scene.palette[i] : 0,
+      palW: scene.palette ? [0, 1, 2, 3].map(k => palW[k][i]) : [1, 0, 0, 0],
+      lotusRot: scene.lotusRot ? lerp(scene.lotusRot, x) : 0,
     };
     return { beat: [F.barIndex[i], 0], bs };
   };
