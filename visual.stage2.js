@@ -924,24 +924,22 @@ vec3 burningSky(){
   wD = clamp(wD + wO*outroHold, 0., 1.);
 
   vec2 uv0 = (gl_FragCoord.xy - .5*res)/res.y;
-  // ---- stage 2b: bend system — move the vanishing point off-centre and lean the lattice toward the bend ----
-  {
-    float shortSide = min(res.x, res.y)/res.y;
-    vec2 b = uBsJ*shortSide;                  // bend offset in height units (screen space, +y up)
-    float bl = length(b);
-    vec2 q = uv0 - b;                         // coordinates relative to the shifted vanishing point
-    if (bl > 1e-5) {
-      vec2 dir = b/bl;
-      float along = dot(q, dir);              // distance along the bend direction
-      // subtle perspective lean: compress the lattice on the side the tunnel bends toward, stretch the far side
-      float lean = clamp(1.0 - 0.55*along*bl/shortSide*2.0, 0.72, 1.30);
-      q *= lean;
-      // slight curvature: shear perpendicular coordinate with distance along the bend (curve, not slide)
-      vec2 perp = vec2(-dir.y, dir.x);
-      q += perp*0.10*bl/shortSide*along*along*sign(along + 1e-6)*0.0;
-      q += dir*0.0;
+  // ---- stage 2c: curved-tunnel bend — depth-dependent centre: near walls (large r) stay put, deep rings curve toward the displaced hole ----
+  float shortSide = min(res.x, res.y)/res.y;
+  vec2 bendB = uBsJ*shortSide;                  // bend offset of the vanishing point, height units (screen space, +y up)
+  float bendL = length(bendB);
+  float bendMag = clamp(bendL/shortSide/0.26, 0., 1.);
+  vec2 bendDir = bendL > 1e-5 ? bendB/bendL : vec2(1., 0.);
+  vec2 scrP = uv0;                              // unbent screen position (for shading)
+  if (bendL > 1e-5) {
+    vec2 c = vec2(0.);
+    for (int it = 0; it < 3; it++) {             // fixed-point: centre depends on depth, depth on the centre
+      float rr = length(uv0 - c);
+      // depth weight: ~0 at the near walls / screen edges, -> 1 toward the vanishing point (log-radius depth)
+      float w = 1. - smoothstep(-3.6, -0.62, log(max(rr, 1e-4)));
+      c = bendB*w;
     }
-    uv0 = q;
+    uv0 = uv0 - c;
   }
   float cs = cos(rot), sn = sin(rot);
   vec2 uv = mat2(cs, -sn, sn, cs)*uv0;
@@ -1162,6 +1160,22 @@ vec3 burningSky(){
   col *= 1.0 + 0.06*low;
   col *= 1.0 - 0.88*outroFade;
   col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);   /* v4: lift intro/breakdown/late-outro floor, seams scale with it (stay dark) */
+  // ---- stage 2c: bend shading + depth fog (scaled by bend magnitude; centred tunnel unchanged) ----
+  if (bendL > 1e-5) {
+    float side = dot(scrP - bendB*0.35, bendDir);          // + = side the hole moves toward (inside of the turn)
+    float inner = smoothstep(-0.05, 0.42, side);
+    float outer = smoothstep(0.02, 0.45, -side);
+    float radial = smoothstep(0.04, 0.30, length(uv));
+    float shade = 1.0 - 0.36*bendMag*inner*radial + 0.16*bendMag*outer*radial;
+    // soft rim highlight on the outer wall
+    shade += 0.06*bendMag*outer*smoothstep(0.30, 0.55, length(scrP));
+    col *= shade;
+  }
+  { // depth fog: progressive darkening toward the vanishing point, stronger during bends; weaker in drops to avoid mud
+    float fogAmt = (0.10 + 0.32*bendMag) * (1.0 - 0.45*wD);
+    float fog = 1.0 - fogAmt*(1.0 - smoothstep(0.015, 0.26, length(uv)));
+    col *= fog;
+  }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
   col += (bayer4(gl_FragCoord.xy) - .5)/255.;
