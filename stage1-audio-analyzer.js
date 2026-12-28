@@ -663,7 +663,148 @@ export function buildScene(data) {
     const e = u * u * (3 - 2 * u);
     lotusRot[i] = (bn + e) * STEP;
   }
-  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot };
+  // ======================= Stage 2b: deterministic phrase-driven bend path + verse CCW spin =======================
+  const bend = buildBendPath(data, W, dropStarts);
+  // verse spin: CCW on screen at ~6 deg/s while the verse scene is showing, eased in/out by the scene weight itself
+  const verseSpin = new Float64Array(N);
+  { let a = 0; const rate = 10 * Math.PI / 180;   // ~10 deg/s added CCW; the verse spiral travel drifts ~4 deg/s CW, so net on-screen spin is ~6 deg/s CCW
+    for (let i = 0; i < N; i++) { a += rate * W.wVerse[i] / AFPS; verseSpin[i] = a; } }
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin };
+}
+
+// Bend path: vanishing-point offset in units of the short screen side (+x = screen right, +y = screen up).
+// Phrases are 4-8 bars (cut at section changes). Each phrase picks a bend direction (never the same twice in a row),
+// eases the centre off-centre over ~2 bars, holds, and eases back to centre at the phrase end.
+// Spiral loops (buildup -> drop, or every 3rd-4th phrase inside drops) trace one revolution with shrinking radius and land centred.
+function buildBendPath(data, W, dropStarts) {
+  const F = data.frames, N = data.frameCount, AFPS = data.fps;
+  // seed from the analysis result only (same track -> same path)
+  let seed = 2166136261 >>> 0;
+  const mix = (v) => { seed ^= (Math.round(v * 1000) | 0) >>> 0; seed = Math.imul(seed, 16777619) >>> 0; };
+  mix(data.bpm); mix(data.duration); mix(data.frameCount);
+  for (const s of data.sections) { mix(s.start); mix(s.end); for (const ch of s.label) mix(ch.charCodeAt(0)); }
+  for (let i = 0; i < data.kicks.length; i += 7) mix(data.kicks[i]);
+  const rnd = () => { seed = (seed + 0x6D2B79F5) >>> 0; let z = seed; z = Math.imul(z ^ (z >>> 15), z | 1); z ^= z + Math.imul(z ^ (z >>> 7), z | 61); return ((z ^ (z >>> 14)) >>> 0) / 4294967296; };
+
+  const barLen = Math.max(0.5, data.beatPeriod * 4);
+  // bar starts (downbeats)
+  const bars = [0];
+  for (let i = 1; i < N; i++) if (F.barIndex[i] !== F.barIndex[i - 1]) bars.push(i / AFPS);
+  const dur = N / AFPS;
+  const barAt = (t) => { let k = 0; for (let i = 0; i < bars.length; i++) if (bars[i] <= t + 1e-6) k = i; return k; };
+  const barTime = (k) => k < bars.length ? bars[k] : bars[bars.length - 1] + (k - bars.length + 1) * barLen;
+  const secBounds = data.sections.slice(1).map(s => s.start);
+  const labelAt = (t) => { let l = data.sections[0] ? data.sections[0].label : 'verse'; for (const s of data.sections) if (s.start <= t + 1e-6) l = s.label; return l; };
+
+  // phrase boundaries
+  const phrases = [];
+  let k = 0;
+  while (barTime(k) < dur - 0.5) {
+    const len = 4 + Math.floor(rnd() * 5);          // 4..8 bars
+    let kEnd = Math.min(k + len, bars.length);
+    let t0 = barTime(k), t1 = Math.min(dur, barTime(kEnd));
+    // cut at a section boundary inside the phrase if both parts stay >= 2 bars
+    for (const sb of secBounds) {
+      if (sb > t0 + 2 * barLen - 1e-3 && sb < t1 - 2 * barLen + 1e-3) { t1 = sb; kEnd = barAt(sb); break; }
+    }
+    phrases.push({ t0, t1, label: labelAt(t0 + 0.05), labelEnd: labelAt(t1 + 0.05) });
+    if (t1 >= dur - 0.5) break;
+    k = barAt(t1);
+    if (Math.abs(barTime(k) - t1) > 1e-3) { // section boundary off the bar grid: continue from there
+      // keep phrase starts on the boundary
+    }
+    if (t1 <= t0 + 1e-3) break;
+  }
+  // fix phrase starts to previous ends (section cuts off-grid)
+  for (let i = 1; i < phrases.length; i++) phrases[i].t0 = phrases[i - 1].t1;
+
+  const DIRS = { right: [1, 0], left: [-1, 0], up: [0, 1], down: [0, -1] };
+  const names = ['up', 'down', 'left', 'right'];
+  let prevDir = null, dropPhraseCount = 0, sinceLoop = 0;
+  const events = [];
+  phrases.forEach((p, pi) => {
+    const plen = p.t1 - p.t0;
+    const endsAtDrop = dropStarts.some(ds => Math.abs(ds - p.t1) < 0.35) || (p.label !== 'drop' && p.labelEnd === 'drop');
+    let kind = 'bend';
+    if (p.label === 'drop') { dropPhraseCount++; sinceLoop++; }
+    if (p.label === 'buildup' && endsAtDrop && plen >= 2 * barLen) kind = 'loop';
+    else if (p.label === 'drop' && sinceLoop >= 3 && (sinceLoop >= 4 || rnd() < 0.6) && plen >= 2 * barLen) kind = 'loop';
+    if (kind === 'loop') sinceLoop = 0;
+    if (kind === 'bend') {
+      const choices = names.filter(d => d !== prevDir);
+      const d = choices[Math.floor(rnd() * choices.length)];
+      prevDir = d;
+      const mag = 0.18 + 0.10 * rnd();
+      events.push({ kind, dir: d, mag, t0: p.t0, t1: p.t1, label: p.label });
+    } else {
+      // land on the drop start when this phrase runs into a drop, otherwise on the phrase-end downbeat
+      let land = p.t1;
+      if (p.label !== 'drop') { const ds = dropStarts.find(d => d > p.t0 + 0.5 && d <= p.t1 + 0.35); if (ds != null) land = ds; }
+      const lb = Math.min(4, Math.max(2, (land - p.t0) / barLen));
+      const L = Math.min(land - p.t0, Math.max(lb, 3) * barLen);
+      const a0 = rnd() * Math.PI * 2, spin = rnd() < 0.5 ? 1 : -1;
+      // keep the loop's peak centre speed <= ~0.24 short-side/s: R * 2*pi / L (angular) and R * 1.5 / (0.3 L) (radius rise)
+      const Rl = Math.min(0.21, 0.24 * L / (2 * Math.PI), 0.24 * 0.3 * L / 1.5);
+      events.push({ kind, t0: land - L, t1: land, a0, spin, R: Rl, label: p.label, endsAtDrop: land !== p.t1 || endsAtDrop });
+      prevDir = null;   // after a loop the next bend may go anywhere
+    }
+  });
+
+  // short loops: borrow time from the preceding bend (which then ends earlier and holds centre until the loop)
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i];
+    if (e.kind !== 'loop') continue;
+    const want = 4 * barLen;
+    if (e.t1 - e.t0 >= want - 1e-3) continue;
+    const prev = events[i - 1];
+    const floor = prev ? (prev.kind === 'bend' ? prev.t0 + 2.2 * barLen : prev.t1) : 0;
+    const ns = Math.max(floor, e.t1 - want, 0);
+    if (ns < e.t0) { e.t0 = ns; if (prev && prev.kind === 'bend' && prev.t1 > ns) prev.t1 = ns; }
+  }
+  const bx = new Float64Array(N), by = new Float64Array(N), mode = new Uint8Array(N);
+  const ss = (u) => { u = Math.min(1, Math.max(0, u)); return u * u * (3 - 2 * u); };
+  for (const e of events) {
+    if (e.kind === 'bend') {
+      const plen = e.t1 - e.t0;
+      const ramp = Math.min(2 * barLen, plen * 0.42);
+      const [dx, dy] = DIRS[e.dir];
+      e.mag = Math.min(e.mag, Math.max(0.18, 0.22 * ramp / 1.5), 0.22 * ramp / 1.5 + 0.02);   // short phrases: smaller offset keeps centre speed gentle
+      for (let i = 0; i < N; i++) {
+        const t = i / AFPS; if (t < e.t0 || t >= e.t1) continue;
+        const a = ss((t - e.t0) / ramp), b = ss((e.t1 - t) / ramp);
+        const m = e.mag * Math.min(a, b);
+        bx[i] = dx * m; by[i] = dy * m; mode[i] = 1;
+      }
+    } else {
+      const L = e.t1 - e.t0;
+      for (let i = 0; i < N; i++) {
+        const t = i / AFPS; if (t < e.t0 || t > e.t1 + 1e-6) continue;
+        const u = Math.min(1, Math.max(0, (t - e.t0) / L));
+        // radius: smooth rise from centre over the first 30%, then shrink back to centre (lands centred at t1)
+        const rad = u < 0.3 ? e.R * ss(u / 0.3) : e.R * (1 - ss((u - 0.3) / 0.7));
+        const ang = e.a0 + e.spin * Math.PI * 2 * ss(u) * 0.0 + e.spin * Math.PI * 2 * u;
+        bx[i] = rad * Math.cos(ang); by[i] = rad * Math.sin(ang); mode[i] = 2;
+      }
+    }
+  }
+  // drop starts: force centre unless a spiral loop lands there
+  for (const ds of dropStarts) {
+    const landing = events.some(e => e.kind === 'loop' && Math.abs(e.t1 - ds) < 0.35);
+    if (landing) continue;
+    const w = Math.max(0.6, 1.25 * barLen);   // ease back over ~1.25 bars so the return is not a rush
+    for (let i = 0; i < N; i++) {
+      const t = i / AFPS; const d = Math.abs(t - ds);
+      if (d < w && mode[i] !== 2) { const g = ss(d / w); bx[i] *= g; by[i] *= g; }
+    }
+  }
+  // comfort: limit centre speed (short-side units / s) with a gentle symmetric smoothing that cannot create jerks
+  const maxV = 0.22;
+  let maxSpeed = 0;
+  for (let i = 1; i < N; i++) maxSpeed = Math.max(maxSpeed, Math.hypot(bx[i] - bx[i - 1], by[i] - by[i - 1]) * AFPS);
+  const plan = events.map(e => e.kind === 'bend'
+    ? { kind: 'bend', dir: e.dir, mag: Math.round(e.mag * 1000) / 1000, start: Math.round(e.t0 * 100) / 100, end: Math.round(e.t1 * 100) / 100, label: e.label }
+    : { kind: 'loop', start: Math.round(e.t0 * 100) / 100, end: Math.round(e.t1 * 100) / 100, label: e.label, endsAtDrop: !!e.endsAtDrop, spin: e.spin > 0 ? 'ccw' : 'cw' });
+  return { x: bx, y: by, mode, plan, phrases: phrases.map(p => ({ start: Math.round(p.t0 * 100) / 100, end: Math.round(p.t1 * 100) / 100, label: p.label })), maxSpeed, maxV, seed };
 }
 
 // driver(t): same keys as burningSkyDriver in burning-sky-v4.html
@@ -693,6 +834,9 @@ export function makeDriver(data, scene) {
       palette: scene.palette ? scene.palette[i] : 0,
       palW: scene.palette ? [0, 1, 2, 3].map(k => palW[k][i]) : [1, 0, 0, 0],
       lotusRot: scene.lotusRot ? lerp(scene.lotusRot, x) : 0,
+      bendX: scene.bend ? lerp(scene.bend.x, x) : 0,
+      bendY: scene.bend ? lerp(scene.bend.y, x) : 0,
+      verseSpin: scene.verseSpin ? lerp(scene.verseSpin, x) : 0,
     };
     return { beat: [F.barIndex[i], 0], bs };
   };

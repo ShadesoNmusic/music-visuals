@@ -20,6 +20,8 @@ uniform float uBsOn;
 uniform float uBsG;   /* burning-sky-v4: cumulative forward travel depth (log-radius units) */
 uniform vec4 uBsH;    /* stage 2: drop palette weights (blue-gold, crimson-ember, cyan-violet, orange-indigo) */
 uniform float uBsI;   /* stage 2: beat-stepped lotus rotation (radians, +20 deg per beat) */
+uniform vec2 uBsJ;    /* stage 2b: bend offset of the vanishing point (short-side units; +x right, +y up) */
+uniform float uBsK;   /* stage 2b: verse CCW spin angle (radians, screen CCW) */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -922,8 +924,31 @@ vec3 burningSky(){
   wD = clamp(wD + wO*outroHold, 0., 1.);
 
   vec2 uv0 = (gl_FragCoord.xy - .5*res)/res.y;
+  // ---- stage 2b: bend system — move the vanishing point off-centre and lean the lattice toward the bend ----
+  {
+    float shortSide = min(res.x, res.y)/res.y;
+    vec2 b = uBsJ*shortSide;                  // bend offset in height units (screen space, +y up)
+    float bl = length(b);
+    vec2 q = uv0 - b;                         // coordinates relative to the shifted vanishing point
+    if (bl > 1e-5) {
+      vec2 dir = b/bl;
+      float along = dot(q, dir);              // distance along the bend direction
+      // subtle perspective lean: compress the lattice on the side the tunnel bends toward, stretch the far side
+      float lean = clamp(1.0 - 0.55*along*bl/shortSide*2.0, 0.72, 1.30);
+      q *= lean;
+      // slight curvature: shear perpendicular coordinate with distance along the bend (curve, not slide)
+      vec2 perp = vec2(-dir.y, dir.x);
+      q += perp*0.10*bl/shortSide*along*along*sign(along + 1e-6)*0.0;
+      q += dir*0.0;
+    }
+    uv0 = q;
+  }
   float cs = cos(rot), sn = sin(rot);
   vec2 uv = mat2(cs, -sn, sn, cs)*uv0;
+  { // stage 2b: slow CCW verse spin (screen space counter-clockwise; y is up in uv)
+    float va = uBsK, vc = cos(va), vs = sin(va);
+    uv = mat2(vc, vs, -vs, vc)*uv;
+  }
   { // stage 2: beat-stepped lotus (intro/outro) — eased +20 deg ratchet per beat
     float lw = clamp(uBsD.x + uBsE.y*(1. - uBsF.w), 0., 1.);
     float la = uBsI * lw, lc = cos(la), ls = sin(la);
@@ -1300,7 +1325,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1318,6 +1343,8 @@ export function start(canvas){
       gl.uniform1f(BU.uBsG, bs.travel||0);
       const pw = bs.palW || [1,0,0,0]; gl.uniform4f(BU.uBsH, pw[0], pw[1], pw[2], pw[3]);
       gl.uniform1f(BU.uBsI, bs.lotusRot||0);
+      gl.uniform2f(BU.uBsJ, bs.bendX||0, bs.bendY||0);
+      gl.uniform1f(BU.uBsK, bs.verseSpin||0);
     }
     window.__state=D;
     gl.drawArrays(gl.TRIANGLES,0,3); gl.finish();
