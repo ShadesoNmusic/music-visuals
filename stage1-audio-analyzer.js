@@ -1,0 +1,645 @@
+// stage1-audio-analyzer.js — client-side port of audio-analyze-burning-sky.py (Burning Sky Stage 1).
+// Pure JS, no dependencies. Input: decoded AudioBuffer. Output: a driver object with the same shape as
+// burning-sky-driver.json (30 fps frame grid) plus the burning-sky-v4 scene/travel prep (see buildScene).
+
+export const FPS = 30;
+const SR = 22050, HOP_HI = 220, NFFT = 2048, FPS_HI = SR / HOP_HI;
+
+// ---------- small numeric helpers ----------
+function percentile(arr, p) {
+  const n = arr.length; if (!n) return 0;
+  const a = Float64Array.from(arr).sort();
+  const idx = (p / 100) * (n - 1), lo = Math.floor(idx), hi = Math.ceil(idx);
+  return a[lo] + (a[hi] - a[lo]) * (idx - lo);
+}
+function interp(tOut, tIn, x) {
+  const out = new Float64Array(tOut.length); const M = Math.min(tIn.length, x.length);
+  let j = 0;
+  for (let i = 0; i < tOut.length; i++) {
+    const t = tOut[i];
+    if (t <= tIn[0]) { out[i] = x[0]; continue; }
+    if (t >= tIn[M - 1]) { out[i] = x[M - 1]; continue; }
+    while (j < M - 2 && tIn[j + 1] < t) j++;
+    while (j > 0 && tIn[j] > t) j--;
+    const f = (t - tIn[j]) / (tIn[j + 1] - tIn[j]);
+    out[i] = x[j] * (1 - f) + x[j + 1] * f;
+  }
+  return out;
+}
+function norm01(x, lo = 5, hi = 98) {
+  const a = percentile(x, lo), b = percentile(x, hi), d = Math.max(b - a, 1e-9);
+  return Float64Array.from(x, v => Math.min(1, Math.max(0, (v - a) / d)));
+}
+function smoothAR(x, att, rel, fps = FPS) {
+  const ca = Math.exp(-1 / (att * fps)), cr = Math.exp(-1 / (rel * fps));
+  const out = new Float64Array(x.length); let v = x[0] || 0;
+  for (let i = 0; i < x.length; i++) { const c = x[i] > v ? ca : cr; v = c * v + (1 - c) * x[i]; out[i] = v; }
+  return out;
+}
+
+// ---------- radix-2 FFT (real input) ----------
+function makeFFT(n) {
+  const rev = new Uint32Array(n); let bits = Math.log2(n);
+  for (let i = 0; i < n; i++) { let r = 0; for (let b = 0; b < bits; b++) if (i & (1 << b)) r |= 1 << (bits - 1 - b); rev[i] = r; }
+  const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(-2 * Math.PI * i / n); sin[i] = Math.sin(-2 * Math.PI * i / n); }
+  const re = new Float64Array(n), im = new Float64Array(n);
+  return function (input, magOut) {
+    for (let i = 0; i < n; i++) { re[i] = input[rev[i]]; im[i] = 0; }
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let j = i, k = 0; j < i + half; j++, k += step) {
+          const l = j + half;
+          const tr = re[l] * cos[k] - im[l] * sin[k], ti = re[l] * sin[k] + im[l] * cos[k];
+          re[l] = re[j] - tr; im[l] = im[j] - ti; re[j] += tr; im[j] += ti;
+        }
+      }
+    }
+    for (let i = 0; i <= n / 2; i++) magOut[i] = Math.hypot(re[i], im[i]);
+  };
+}
+
+// ---------- resample to 22050 mono (windowed-sinc low-pass) ----------
+export function toMono22050(buffer) {
+  const nCh = buffer.numberOfChannels, len = buffer.length, sr = buffer.sampleRate;
+  const mono = new Float32Array(len);
+  for (let c = 0; c < nCh; c++) { const d = buffer.getChannelData(c); for (let i = 0; i < len; i++) mono[i] += d[i] / nCh; }
+  if (sr === SR) return mono;
+  const ratio = sr / SR, outLen = Math.floor(len / ratio);
+  const out = new Float32Array(outLen);
+  if (ratio < 1) { // upsample: linear
+    for (let i = 0; i < outLen; i++) { const x = i * ratio, j = Math.floor(x), f = x - j; out[i] = mono[j] * (1 - f) + (mono[Math.min(len - 1, j + 1)] || 0) * f; }
+    return out;
+  }
+  const fc = 0.45 / ratio;           // cutoff relative to source Nyquist*2 (cycles/sample)
+  const half = Math.ceil(16 * Math.min(ratio, 4));
+  const K = 2 * half + 1;
+  // precompute kernel table for 64 fractional positions
+  const PH = 64, tab = new Float32Array(PH * K);
+  for (let p = 0; p < PH; p++) {
+    const frac = p / PH; let sum = 0;
+    for (let k = 0; k < K; k++) {
+      const x = k - half - frac;
+      const s = x === 0 ? 2 * fc : Math.sin(2 * Math.PI * fc * x) / (Math.PI * x);
+      const w = 0.5 + 0.5 * Math.cos(Math.PI * (k - half - frac) / (half + 1));
+      tab[p * K + k] = s * w; sum += s * w;
+    }
+    for (let k = 0; k < K; k++) tab[p * K + k] /= sum;
+  }
+  for (let i = 0; i < outLen; i++) {
+    const x = i * ratio, j = Math.floor(x), p = Math.min(PH - 1, Math.floor((x - j) * PH));
+    let acc = 0;
+    for (let k = 0; k < K; k++) { const idx = j + k - half; if (idx >= 0 && idx < len) acc += mono[idx] * tab[p * K + k]; }
+    out[i] = acc;
+  }
+  return out;
+}
+
+// ---------- STFT magnitude (librosa: center=True, zero pad, periodic hann) ----------
+async function stft(y, onProgress) {
+  const fft = makeFFT(NFFT), bins = NFFT / 2 + 1;
+  const win = new Float64Array(NFFT);
+  for (let i = 0; i < NFFT; i++) win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / NFFT);
+  const nFrames = 1 + Math.floor(y.length / HOP_HI);
+  const S = new Float32Array(nFrames * bins);
+  const buf = new Float64Array(NFFT), mag = new Float64Array(bins);
+  const pad = NFFT / 2;
+  for (let f = 0; f < nFrames; f++) {
+    const start = f * HOP_HI - pad;
+    for (let i = 0; i < NFFT; i++) { const idx = start + i; buf[i] = (idx >= 0 && idx < y.length ? y[idx] : 0) * win[i]; }
+    fft(buf, mag);
+    S.set(mag, f * bins);
+    if ((f & 1023) === 0 && onProgress) { onProgress(0.05 + 0.45 * f / nFrames); await new Promise(r => setTimeout(r, 0)); }
+  }
+  return { S, nFrames, bins };
+}
+
+// median filter helpers (odd window), edge padded by repeating edge values.
+// Histogram-based sliding median on 16-bit quantised magnitudes (exact median of the quantised values).
+const QBINS = 65536;
+function medianFilterHist(S, nFrames, bins, k, width, alongTime) {
+  const out = new Float32Array(S.length), h = width >> 1;
+  let mx = 0; for (let i = 0; i < S.length; i++) if (S[i] > mx) mx = S[i];
+  const scale = mx > 0 ? (QBINS - 1) / mx : 1;
+  const Q = new Uint16Array(S.length);
+  for (let i = 0; i < S.length; i++) Q[i] = Math.round(S[i] * scale);
+  const hist = new Int32Array(QBINS);
+  const lines = alongTime ? k : nFrames, len = alongTime ? nFrames : k;
+  const at = alongTime ? (l, i) => i * bins + l : (l, i) => l * bins + i;
+  const target = h; // median index (width = 2h+1)
+  for (let l = 0; l < lines; l++) {
+    hist.fill(0);
+    const cl = i => Q[at(l, Math.min(len - 1, Math.max(0, i)))];
+    for (let j = -h; j <= h; j++) hist[cl(j)]++;
+    let med = 0, cnt = 0; // cnt = number of samples < med
+    while (cnt + hist[med] <= target) { cnt += hist[med]; med++; }
+    for (let i = 0; i < len; i++) {
+      out[at(l, i)] = med / scale;
+      const rem = cl(i - h), add = cl(i + h + 1);
+      hist[rem]--; if (rem < med) cnt--;
+      hist[add]++; if (add < med) cnt++;
+      while (cnt > target) { med--; cnt -= hist[med]; }
+      while (cnt + hist[med] <= target) { cnt += hist[med]; med++; }
+    }
+  }
+  return out;
+}
+function medianTime(S, nFrames, bins, k, width) { return medianFilterHist(S, nFrames, bins, k, width, true); }
+function medianFreq(S, nFrames, bins, k, width) { return medianFilterHist(S, nFrames, bins, k, width, false); }
+// librosa.decompose.hpss(S, margin=(1.0, 3.0)) soft mask, power=2, kernel 31
+function hpssPercussive(S, nFrames, bins) {
+  const H = medianTime(S, nFrames, bins, bins, 31);
+  const P = medianFreq(S, nFrames, bins, bins, 31);
+  const out = new Float32Array(S.length);
+  for (let i = 0; i < S.length; i++) {
+    const mh = H[i] / 1.0, mp = P[i] / 3.0;
+    const a = mp * mp, b = mh * mh, m = a + b > 0 ? a / (a + b + 1e-300) : 0.5;
+    out[i] = S[i] * m;
+  }
+  return out;
+}
+
+function peakPick(x, preMax, postMax, preAvg, postAvg, delta, wait) {
+  const n = x.length, peaks = []; let lastPeak = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const v = x[i];
+    let mx = -Infinity;
+    for (let j = Math.max(0, i - preMax); j <= Math.min(n - 1, i + postMax); j++) mx = Math.max(mx, x[j]);
+    if (v < mx) continue;
+    let s = 0, c = 0;
+    for (let j = Math.max(0, i - preAvg); j <= Math.min(n - 1, i + postAvg); j++) { s += x[j]; c++; }
+    if (v < s / c + delta) continue;
+    if (i - lastPeak < wait) continue;   // scipy/librosa wait: strictly less
+    peaks.push(i); lastPeak = i;
+  }
+  return peaks;
+}
+
+// librosa onset_strength: mel spectrogram (128, htk? librosa default mel is Slaney) -> power_to_db -> diff -> mean positive
+function melFilterbank(sr, nFft, nMels = 128) {
+  // Slaney mel scale (librosa default htk=False)
+  const fMin = 0, fMax = sr / 2;
+  const fSp = 200 / 3, minLogHz = 1000, minLogMel = minLogHz / fSp, logStep = Math.log(6.4) / 27;
+  const hz2mel = f => f < minLogHz ? f / fSp : minLogMel + Math.log(f / minLogHz) / logStep;
+  const mel2hz = m => m < minLogMel ? m * fSp : minLogHz * Math.exp(logStep * (m - minLogMel));
+  const mMin = hz2mel(fMin), mMax = hz2mel(fMax);
+  const pts = new Float64Array(nMels + 2);
+  for (let i = 0; i < nMels + 2; i++) pts[i] = mel2hz(mMin + (mMax - mMin) * i / (nMels + 1));
+  const bins = nFft / 2 + 1, fb = [];
+  const fftfreq = i => i * sr / nFft;
+  for (let m = 0; m < nMels; m++) {
+    const w = new Float64Array(bins);
+    const fl = pts[m], fc = pts[m + 1], fr = pts[m + 2];
+    for (let k = 0; k < bins; k++) {
+      const f = fftfreq(k);
+      const lower = (f - fl) / (fc - fl), upper = (fr - f) / (fr - fc);
+      w[k] = Math.max(0, Math.min(lower, upper));
+    }
+    const enorm = 2 / (pts[m + 2] - pts[m]);
+    for (let k = 0; k < bins; k++) w[k] *= enorm;
+    fb.push(w);
+  }
+  return fb;
+}
+
+function onsetStrength(S, nFrames, bins) {
+  const fb = melFilterbank(SR, NFFT, 128), nMels = fb.length;
+  const mel = new Float64Array(nFrames * nMels);
+  let ref = 0;
+  for (let f = 0; f < nFrames; f++) for (let m = 0; m < nMels; m++) {
+    let s = 0; const w = fb[m];
+    for (let k = 0; k < bins; k++) if (w[k]) { const v = S[f * bins + k]; s += w[k] * v * v; }
+    mel[f * nMels + m] = s; if (s > ref) ref = s;
+  }
+  const db = new Float64Array(mel.length);
+  for (let i = 0; i < mel.length; i++) db[i] = Math.max(-80, 10 * Math.log10(Math.max(1e-10, mel[i])) - 10 * Math.log10(Math.max(1e-10, ref)));
+  const env = new Float64Array(nFrames);
+  for (let f = 1; f < nFrames; f++) {
+    let s = 0;
+    for (let m = 0; m < nMels; m++) s += Math.max(0, db[f * nMels + m] - db[(f - 1) * nMels + m]);
+    env[f] = s / nMels;
+  }
+  return env;
+}
+
+// tempo from autocorrelation of onset envelope with librosa's log-normal prior (start_bpm 150)
+function estimateTempo(env) {
+  const n = env.length;
+  let mean = 0; for (const v of env) mean += v; mean /= n;
+  const x = Float64Array.from(env, v => v - mean);
+  const maxLag = Math.min(n - 1, Math.ceil(60 * FPS_HI / 30));
+  const ac = new Float64Array(maxLag + 1);
+  for (let lag = 1; lag <= maxLag; lag++) { let s = 0; for (let i = lag; i < n; i++) s += x[i] * x[i - lag]; ac[lag] = s / (n - lag); }
+  let best = -Infinity, bestLag = 0;
+  const startBpm = 150, stdBpm = 1.0;
+  for (let lag = 1; lag <= maxLag; lag++) {
+    const bpm = 60 * FPS_HI / lag;
+    if (bpm < 40 || bpm > 300) continue;
+    const prior = Math.exp(-0.5 * Math.pow(Math.log2(bpm / startBpm) / stdBpm, 2));
+    const score = ac[lag] * prior;
+    if (score > best) { best = score; bestLag = lag; }
+  }
+  // parabolic interpolation
+  let lag = bestLag;
+  if (bestLag > 1 && bestLag < maxLag) {
+    const a = ac[bestLag - 1], b = ac[bestLag], c = ac[bestLag + 1];
+    const den = a - 2 * b + c; if (den !== 0) lag = bestLag + 0.5 * (a - c) / den;
+  }
+  return { tempo: 60 * FPS_HI / lag, periodFrames: lag };
+}
+
+// Ellis (2007) dynamic-programming beat tracker (as in librosa.beat.beat_track)
+function beatTrack(env, periodFrames, tightness = 400) {
+  const n = env.length;
+  let sd = 0; { let m = 0; for (const v of env) m += v; m /= n; for (const v of env) sd += (v - m) ** 2; sd = Math.sqrt(sd / n) || 1; }
+  const local = Float64Array.from(env, v => v / sd);
+  const cum = new Float64Array(n), back = new Int32Array(n).fill(-1);
+  const lo = Math.round(-2 * periodFrames), hi = Math.round(-periodFrames / 2);
+  let first = true;
+  for (let i = 0; i < n; i++) {
+    let bestScore = -Infinity, bestPrev = -1;
+    for (let d = lo; d <= hi; d++) {
+      const j = i + d; if (j < 0) continue;
+      const sc = cum[j] - tightness * Math.pow(Math.log(-d / periodFrames), 2);
+      if (sc > bestScore) { bestScore = sc; bestPrev = j; }
+    }
+    if (bestPrev < 0) { cum[i] = local[i]; back[i] = -1; }
+    else { cum[i] = local[i] + bestScore; back[i] = bestPrev; }
+  }
+  // tail: last beat = max of cum * local-peak weighting; librosa uses the max cumulative score among local maxima
+  let tail = n - 1, bestV = -Infinity;
+  for (let i = 1; i < n - 1; i++) if (cum[i] > bestV && local[i] >= local[i - 1] && local[i] >= local[i + 1]) { bestV = cum[i]; tail = i; }
+  const beats = [];
+  for (let i = tail; i >= 0; i = back[i]) { beats.push(i); if (back[i] < 0) break; }
+  beats.reverse();
+  return beats;
+}
+
+// agglomerative clustering (Ward-like via sklearn? librosa.segment.agglomerative uses sklearn AgglomerativeClustering
+// with connectivity = temporal adjacency). Implement average-free Ward linkage on a path graph.
+function agglomerativePath(X, k) {
+  // X: array of feature vectors (columns already), length T
+  const T = X.length;
+  if (T <= k) return Array.from({ length: T }, (_, i) => i);
+  // clusters as contiguous segments [start, end)
+  let segs = Array.from({ length: T }, (_, i) => ({ s: i, e: i + 1, alive: true, prev: i - 1, next: i + 1 < T ? i + 1 : -1 }));
+  const centroid = c => { const d = X[0].length, m = new Float64Array(d); for (let i = c.s; i < c.e; i++) for (let j = 0; j < d; j++) m[j] += X[i][j]; for (let j = 0; j < d; j++) m[j] /= (c.e - c.s); return m; };
+  const ward = (a, b) => { const ca = centroid(a), cb = centroid(b); const na = a.e - a.s, nb = b.e - b.s; let s = 0; for (let j = 0; j < ca.length; j++) s += (ca[j] - cb[j]) ** 2; return (na * nb) / (na + nb) * s; };
+  let count = T;
+  while (count > k) {
+    let best = Infinity, bi = -1;
+    for (let i = 0; i < T; i++) { const c = segs[i]; if (!c.alive || c.next < 0) continue; const d = ward(c, segs[c.next]); if (d < best) { best = d; bi = i; } }
+    const a = segs[bi], b = segs[a.next];
+    a.e = b.e; b.alive = false; a.next = b.next; if (b.next >= 0) segs[b.next].prev = bi;
+    count--;
+  }
+  const bounds = [];
+  for (let i = 0; i < T; i++) if (segs[i].alive && segs[i].s > 0) bounds.push(segs[i].s);
+  return bounds;
+}
+
+function mfccFromDb(Sdb, nFrames, bins, nMfcc = 13, nMels = 128) {
+  const fb = melFilterbank(SR, NFFT, nMels);
+  const out = [];
+  const dct = [];
+  for (let m = 0; m < nMfcc; m++) { const row = new Float64Array(nMels); for (let j = 0; j < nMels; j++) row[j] = Math.cos(Math.PI * m * (j + 0.5) / nMels) * (m === 0 ? Math.sqrt(1 / nMels) : Math.sqrt(2 / nMels)); dct.push(row); }
+  const cols = Array.from({ length: nMfcc }, () => new Float64Array(nFrames));
+  for (let f = 0; f < nFrames; f++) {
+    const lm = new Float64Array(nMels);
+    for (let m = 0; m < nMels; m++) { let s = 0; const w = fb[m]; for (let k = 0; k < bins; k++) if (w[k]) s += w[k] * Math.pow(10, Sdb[f * bins + k] / 10); lm[m] = 10 * Math.log10(Math.max(1e-10, s)); }
+    for (let m = 0; m < nMfcc; m++) { let s = 0; for (let j = 0; j < nMels; j++) s += dct[m][j] * lm[j]; cols[m][f] = s; }
+  }
+  return cols;
+}
+function chromaStft(Spow, nFrames, bins) {
+  // map each bin to pitch class, tuning 0
+  const cols = Array.from({ length: 12 }, () => new Float64Array(nFrames));
+  const pc = new Int32Array(bins).fill(-1);
+  for (let k = 1; k < bins; k++) { const f = k * SR / NFFT; const midi = 69 + 12 * Math.log2(f / 440); pc[k] = ((Math.round(midi) % 12) + 12) % 12; }
+  for (let f = 0; f < nFrames; f++) {
+    for (let k = 1; k < bins; k++) cols[pc[k]][f] += Spow[f * bins + k];
+    let nrm = 0; for (let c = 0; c < 12; c++) nrm += cols[c][f] ** 2; nrm = Math.sqrt(nrm);
+    if (nrm > 0) for (let c = 0; c < 12; c++) cols[c][f] /= nrm; // librosa normalize default inf-norm? default is inf norm (max)
+  }
+  // redo with inf norm to match librosa.util.normalize default
+  for (let f = 0; f < nFrames; f++) {
+    let mx = 0; for (let c = 0; c < 12; c++) mx = Math.max(mx, cols[c][f]);
+    // already L2; recompute properly below
+  }
+  return cols;
+}
+
+/**
+ * Analyze a decoded AudioBuffer.
+ * onProgress(fraction, label) optional.
+ */
+const PROF = {};
+export async function analyzeAudioBuffer(buffer, onProgress = () => {}) {
+  const t0 = performance.now(); let tp = t0;
+  const mark = k => { const n = performance.now(); PROF[k] = Math.round(n - tp); tp = n; };
+  onProgress(0.01, 'Resampling');
+  const y = toMono22050(buffer);
+  const dur = y.length / SR;
+  const N = Math.round(dur * FPS);
+  const t30 = Float64Array.from({ length: N }, (_, i) => i / FPS);
+  mark('resample');
+  await new Promise(r => setTimeout(r, 0));
+  onProgress(0.04, 'Spectrum');
+  const { S, nFrames, bins } = await stft(y, onProgress);
+  const tHi = Float64Array.from({ length: nFrames }, (_, i) => i * HOP_HI / SR);
+  const freq = i => i * SR / NFFT;
+  mark('stft');
+  const to30 = x => interp(t30, tHi, x);
+
+  const band = (Sx, lo, hi) => { const out = new Float64Array(nFrames); for (let f = 0; f < nFrames; f++) { let s = 0; for (let k = 0; k < bins; k++) { const fq = freq(k); if (fq >= lo && fq < hi) { const v = Sx[f * bins + k]; s += v * v; } } out[f] = Math.sqrt(s); } return out; };
+  const flux = (Sx, lo, hi) => {
+    const ks = []; for (let k = 0; k < bins; k++) { const fq = freq(k); if (fq >= lo && fq < hi) ks.push(k); }
+    const d = new Float64Array(nFrames);
+    for (let f = 1; f < nFrames; f++) { let s = 0; for (const k of ks) s += Math.max(0, Math.log1p(10 * Sx[f * bins + k]) - Math.log1p(10 * Sx[(f - 1) * bins + k])); d[f] = s; }
+    const out = new Float64Array(nFrames); // convolve with ones(3)/3, 'same' (zero outside)
+    for (let f = 0; f < nFrames; f++) out[f] = ((f > 0 ? d[f - 1] : 0) + d[f] + (f < nFrames - 1 ? d[f + 1] : 0)) / 3;
+    return out;
+  };
+
+  onProgress(0.52, 'Bands');
+  const bands = {
+    sub: smoothAR(norm01(to30(band(S, 20, 80))), 0.03, 0.16),
+    lowMid: smoothAR(norm01(to30(band(S, 80, 250))), 0.03, 0.16),
+    mid: smoothAR(norm01(to30(band(S, 250, 2000))), 0.04, 0.18),
+    high: smoothAR(norm01(to30(band(S, 2000, 11000))), 0.03, 0.14),
+  };
+  const rmsHi = new Float64Array(nFrames);
+  for (let f = 0; f < nFrames; f++) { let s = 0; for (let k = 0; k < bins; k++) s += S[f * bins + k] ** 2; rmsHi[f] = Math.sqrt(s / bins); }
+  const rms_n = smoothAR(norm01(to30(rmsHi)), 0.05, 0.25);
+  const subHi = band(S, 30, 110), subP95 = percentile(subHi, 95);
+  const sub_hi_n = Float64Array.from(subHi, v => v / subP95);
+  mark('bands');
+  await new Promise(r => setTimeout(r, 0));
+
+  onProgress(0.58, 'Beat grid');
+  const oenv = onsetStrength(S, nFrames, bins);
+  const { tempo, periodFrames } = estimateTempo(oenv);
+  const beats = beatTrack(oenv, periodFrames, 400);
+  const bt = beats.map(b => b * HOP_HI / SR);
+  let slope, phase0;
+  if (bt.length >= 2) {
+    const kk = bt.map((_, i) => i);
+    const mk = kk.reduce((a, b) => a + b, 0) / kk.length, mt = bt.reduce((a, b) => a + b, 0) / bt.length;
+    let num = 0, den = 0; for (let i = 0; i < kk.length; i++) { num += (kk[i] - mk) * (bt[i] - mt); den += (kk[i] - mk) ** 2; }
+    slope = num / den; phase0 = mt - slope * mk;
+  } else { slope = 0.4; phase0 = 0; }
+  let period = slope, bpm = 60 / period;
+  const grid = [];
+  for (let i = -2; i < Math.floor(dur / period) + 3; i++) { const g = phase0 + period * i; if (g >= -period && g <= dur + period) grid.push({ g, bnum: i }); }
+  mark('beat');
+  await new Promise(r => setTimeout(r, 0));
+
+  onProgress(0.66, 'Onsets');
+  const P = hpssPercussive(S, nFrames, bins); mark('hpss');
+  const pick = (fl, waitS, rel) => { const w = Math.max(1, Math.floor(waitS * FPS_HI)); const pk = peakPick(fl, 6, 6, 20, 20, rel * percentile(fl, 99), w); return pk; };
+
+  const kf = flux(S, 30, 110);
+  let kpk = pick(kf, 0.14, 0.22);
+  let kicks = kpk.map(p => ({ t: p * HOP_HI / SR, s: kf[p], after: sub_hi_n[Math.min(nFrames - 1, p + 4)] })).filter(k => k.after > 0.35);
+  const merged = [];
+  for (const k of kicks) {
+    const last = merged[merged.length - 1];
+    if (last && k.t - last.t < 0.27) { if (k.after > last.after) merged[merged.length - 1] = k; continue; }
+    merged.push(k);
+  }
+  kicks = merged;
+  const kP95 = kicks.length ? percentile(kicks.map(k => k.s), 95) : 1;
+  for (const k of kicks) k.str = Math.min(1.2, Math.max(0, 0.55 * k.s / Math.max(kP95, 1e-9) + 0.45 * Math.min(k.after, 1.2)));
+
+  const mf = flux(P, 180, 2500);
+  const mpk = pick(mf, 0.10, 0.18);
+  const mP95 = mpk.length ? percentile(mpk.map(p => mf[p]), 95) : 1;
+  const nearKick = t => kicks.some(k => Math.abs(k.t - t) <= 0.06);
+  const snares = mpk.map(p => ({ t: p * HOP_HI / SR, rel: mf[p] / Math.max(mP95, 1e-9) }))
+    .filter(s => !nearKick(s.t) && s.rel > 0.45).map(s => ({ t: s.t, str: Math.min(1.2, Math.max(0, s.rel)) }));
+
+  const hf = flux(P, 6000, 11000);
+  const hpk = pick(hf, 0.06, 0.15);
+  const hP95 = hpk.length ? percentile(hpk.map(p => hf[p]), 95) : 1;
+  const hats = hpk.map(p => ({ t: p * HOP_HI / SR, rel: hf[p] / Math.max(hP95, 1e-9) }))
+    .filter(h => h.rel > 0.22).map(h => ({ t: h.t, str: Math.min(1.2, Math.max(0, h.rel)) }));
+
+  const hitEnv = (hits, decay) => {
+    const e = new Float64Array(N);
+    for (const h of hits) {
+      const i = Math.round(h.t * FPS); if (i < 0 || i >= N) continue;
+      const end = Math.min(N, i + Math.floor(decay * FPS * 6) + 1 + 1);
+      for (let j = i; j < end; j++) { const d = j - i; const v = d === 0 ? h.str : h.str * Math.exp(-d / (decay * FPS)); if (v > e[j]) e[j] = v; }
+    }
+    for (let i = 0; i < N; i++) e[i] = Math.min(1, e[i]);
+    return e;
+  };
+  // NOTE: numpy arange end is exclusive; range(i, min(N, i+int(decay*FPS*6)+1)) -> length int(...)+1
+  const kick = hitEnv(kicks, 0.22), snare = hitEnv(snares, 0.12), hat = hitEnv(hats, 0.07);
+  await new Promise(r => setTimeout(r, 0));
+
+  onProgress(0.76, 'Bars');
+  const beatPhase = new Float64Array(N), beatIndex = new Int32Array(N);
+  for (let i = 0; i < N; i++) { const bp = (t30[i] - phase0) / period; const bi = Math.floor(bp + 1e-6); beatIndex[i] = bi; beatPhase[i] = Math.min(0.9999, Math.max(0, bp - bi)); }
+  const kickAt = grid.map(({ g }) => { let m = 0, any = false; for (const k of kicks) if (k.t >= g - 0.05 && k.t <= g + 0.05) { m = Math.max(m, k.str); any = true; } return any ? m : 0; });
+  const scores = [];
+  for (let off = 0; off < 4; off++) { let s = 0, c = 0; grid.forEach((gg, gi) => { if ((((gg.bnum - off) % 4) + 4) % 4 === 0) { s += kickAt[gi]; c++; } }); scores.push(c ? s / c : 0); }
+  let down_off = 0; for (let o = 1; o < 4; o++) if (scores[o] > scores[down_off]) down_off = o;
+  const barIndex = new Int32Array(N), beatInBar = new Int32Array(N), isDownbeat = new Int32Array(N), barPhase = new Float64Array(N);
+  for (let i = 0; i < N; i++) { barIndex[i] = Math.floor((beatIndex[i] - down_off) / 4); beatInBar[i] = (((beatIndex[i] - down_off) % 4) + 4) % 4; barPhase[i] = (beatInBar[i] + beatPhase[i]) / 4; }
+  for (let i = 1; i < N; i++) isDownbeat[i] = barIndex[i] > barIndex[i - 1] ? 1 : 0;
+  if (N && beatInBar[0] === 0 && beatPhase[0] < 0.05) isDownbeat[0] = 1;
+  const dbFrames = []; for (let i = 0; i < N; i++) if (isDownbeat[i]) dbFrames.push(i);
+
+  onProgress(0.82, 'Sections');
+  // features for segmentation
+  const Sdb = new Float32Array(S.length);
+  { let ref = 0; for (let i = 0; i < S.length; i++) if (S[i] > ref) ref = S[i]; const refDb = 20 * Math.log10(Math.max(ref, 1e-10));
+    for (let i = 0; i < S.length; i++) Sdb[i] = Math.max(-80, 20 * Math.log10(Math.max(S[i], 1e-10)) - refDb); }
+  const mfcc = mfccFromDb(Sdb, nFrames, bins, 13);
+  const Spow = new Float32Array(S.length); for (let i = 0; i < S.length; i++) Spow[i] = S[i] * S[i];
+  const chroma = chromaStftInf(Spow, nFrames, bins);
+  const normInf = col => { let m = 0; for (const v of col) m = Math.max(m, Math.abs(v)); return m > 0 ? Float64Array.from(col, v => v / m) : Float64Array.from(col); };
+  const featRows = [];
+  for (const c of mfcc) featRows.push(normInf(to30(c)));
+  for (const c of chroma) featRows.push(to30(c));
+  featRows.push(Float64Array.from(bands.sub, v => v * 3));
+  featRows.push(Float64Array.from(bands.lowMid, v => v * 2));
+  featRows.push(Float64Array.from(rms_n, v => v * 3));
+  // beat-sync: boundaries = unique clip(round(grid*FPS)), segments [0,b0),[b0,b1)... librosa.util.sync aggregate median
+  const bset = new Set(); for (const { g } of grid) bset.add(Math.min(N - 1, Math.max(0, Math.round(g * FPS))));
+  const bframes = Array.from(bset).sort((a, b) => a - b);
+  const edges = [0, ...bframes.filter(b => b > 0), N];
+  const synced = [];
+  for (let s = 0; s < edges.length - 1; s++) {
+    const a = edges[s], b = edges[s + 1]; if (b <= a) continue;
+    synced.push(featRows.map(row => { const seg = Array.from(row.slice(a, b)).sort((x, y2) => x - y2); const m = seg.length; return m % 2 ? seg[(m - 1) / 2] : 0.5 * (seg[m / 2 - 1] + seg[m / 2]); }));
+  }
+  // librosa sync: segment index mapping — bounds returned are indices into synced array; map back via bframes
+  const kSeg = Math.min(14, Math.max(2, synced.length - 1));
+  const boundsSync = synced.length > 2 ? agglomerativePath(synced, kSeg) : [];
+  // synced[0] corresponds to frames before first boundary; librosa.util.sync pads start, so synced index j maps to boundary j-1? 
+  // librosa.util.sync with pad=True (default) prepends the start: synced[:, 0] = frames [0, bframes[0]). So synced index j>=1 maps to bframes[j-1].
+  const bf = [0];
+  for (const b of boundsSync) { const j = b - 1; if (j >= 0 && j < bframes.length) { const v = bframes[j]; if (v > 0 && v < N) bf.push(v); } }
+  bf.push(N);
+  const snapped = [0];
+  for (const b0 of Array.from(new Set(bf)).sort((a, b) => a - b).slice(1, -1)) {
+    let b = b0;
+    if (dbFrames.length) { let best = dbFrames[0]; for (const d of dbFrames) if (Math.abs(d - b) < Math.abs(best - b)) best = d; b = best; }
+    if (b - snapped[snapped.length - 1] >= 3 * FPS && N - b >= 2 * FPS) snapped.push(b);
+  }
+  snapped.push(N);
+  const mean = (arr, a, b) => { let s = 0; for (let i = a; i < b; i++) s += arr[i]; return s / Math.max(1, b - a); };
+  const segs = [];
+  for (let i = 0; i < snapped.length - 1; i++) { const a = snapped[i], b = snapped[i + 1]; segs.push({ f0: a, f1: b, t0: a / FPS, t1: b / FPS, rms: mean(rms_n, a, b), sub: mean(bands.sub, a, b), low: mean(bands.lowMid, a, b) }); }
+  const energy = segs.map(s => 0.45 * s.rms + 0.40 * s.sub + 0.15 * s.low);
+  const emax = Math.max(...energy, 1e-9), n = segs.length;
+  const labels = segs.map((s, i) => {
+    const e = energy[i] / emax;
+    if (i === 0) return 'intro';
+    if (e >= 0.78 && s.sub > 0.45) return 'drop';
+    if (s.t1 > dur - 10 && e < 0.8) return 'outro';
+    if (e < 0.55 && s.sub < 0.30) return 'breakdown';
+    return 'verse';
+  });
+  let firstDrop = labels.indexOf('drop'); if (firstDrop < 0) firstDrop = n;
+  for (let i = 0; i < firstDrop; i++) if (labels[i] === 'breakdown') labels[i] = segs[i].t0 < 6 ? 'intro' : 'verse';
+  let lastDrop = -1; labels.forEach((l, i) => { if (l === 'drop') lastDrop = i; });
+  for (let i = lastDrop + 1; i < n; i++) if ((labels[i] === 'verse' || labels[i] === 'breakdown') && energy[i] / emax < 0.7) labels[i] = 'outro';
+  for (let i = 0; i < n - 1; i++) if (labels[i + 1] === 'drop' && !['drop', 'intro'].includes(labels[i]) && segs[i].t1 - segs[i].t0 <= 20) labels[i] = 'buildup';
+  const sections = [];
+  segs.forEach((s, i) => {
+    const prev = sections[sections.length - 1];
+    if (prev && prev.label === labels[i]) { prev.end = r3(s.t1); prev.f1 = s.f1; }
+    else sections.push({ label: labels[i], start: r3(s.t0), end: r3(s.t1), f0: s.f0, f1: s.f1 });
+  });
+  const section = new Array(N), sectionProgress = new Float64Array(N);
+  for (const s of sections) { const L = Math.max(1, s.f1 - s.f0); for (let i = s.f0; i < s.f1; i++) { section[i] = s.label; sectionProgress[i] = (i - s.f0) / L; } }
+  const sectionEnergy = smoothAR(Float64Array.from(rms_n, (v, i) => 0.55 * v + 0.45 * bands.sub[i]), 0.45, 0.7);
+
+  onProgress(0.95, 'Scenes');
+  const data = {
+    track: 'browser', fps: FPS, frameCount: N, duration: r3(dur), bpm: r3(bpm), tempoEstimate: r3(tempo),
+    beatPeriod: Math.round(period * 1e5) / 1e5, firstBeat: Math.round(phase0 * 1e4) / 1e4, downbeatOffset: down_off, beatsPerBar: 4,
+    sections,
+    kicks: kicks.map(k => r3(k.t)), snares: snares.map(s => r3(s.t)), hats: hats.map(h => r3(h.t)),
+    frames: { sub: bands.sub, lowMid: bands.lowMid, mid: bands.mid, high: bands.high, rms: rms_n, kick, snare, hat,
+      beatPhase, barPhase, barIndex, beatInBar, isDownbeat, section, sectionProgress, sectionEnergy },
+  };
+  const scene = buildScene(data);
+  onProgress(1, 'Ready');
+  mark('rest'); return { data, scene, analysisMs: performance.now() - t0, prof: PROF };
+}
+function r3(v) { return Math.round(v * 1000) / 1000; }
+
+function chromaStftInf(Spow, nFrames, bins) {
+  const cols = Array.from({ length: 12 }, () => new Float64Array(nFrames));
+  const pc = new Int32Array(bins).fill(-1);
+  for (let k = 1; k < bins; k++) { const f = k * SR / NFFT; const midi = 69 + 12 * Math.log2(f / 440); pc[k] = ((Math.round(midi) % 12) + 12) % 12; }
+  for (let f = 0; f < nFrames; f++) {
+    for (let k = 1; k < bins; k++) cols[pc[k]][f] += Spow[f * bins + k];
+    let mx = 0; for (let c = 0; c < 12; c++) mx = Math.max(mx, cols[c][f]);
+    if (mx > 0) for (let c = 0; c < 12; c++) cols[c][f] /= mx;
+  }
+  return cols;
+}
+
+// ---- Scene prep: exact port of the per-frame preparation in burning-sky-v4.html ----
+export function buildScene(data) {
+  const F = data.frames, N = data.frameCount, AFPS = data.fps;
+  const SECW = { intro: 'wIntro', verse: 'wVerse', buildup: 'wBuild', drop: 'wDrop', breakdown: 'wBreak', outro: 'wOutro' };
+  const labels = F.section;
+  const raw = {}; for (const k of Object.values(SECW)) raw[k] = new Float64Array(N);
+  const lab2 = labels.slice();
+  for (let si = 1; si < data.sections.length; si++) {
+    const sec = data.sections[si];
+    if (sec.label === 'drop') { for (let i = 0; i < N; i++) { const tt = i / AFPS; if (tt >= sec.start - 0.10 && tt < sec.start) lab2[i] = 'drop'; } }
+  }
+  for (let i = 0; i < N; i++) raw[SECW[lab2[i]] || 'wVerse'][i] = 1;
+  const boxBlur = (x, radius) => { const out = new Float64Array(N); for (let i = 0; i < N; i++) { let s = 0, c = 0; for (let j = -radius; j <= radius; j++) { const k = Math.min(N - 1, Math.max(0, i + j)); const w = 1 - Math.abs(j) / (radius + 1); s += x[k] * w; c += w; } out[i] = s / c; } return out; };
+  const W = {}; for (const k of Object.keys(raw)) W[k] = boxBlur(raw[k], Math.round(0.6 * AFPS));
+  const rot = new Float64Array(N), tension = new Float64Array(N); let ang = 0;
+  for (let i = 0; i < N; i++) {
+    const prog = F.sectionProgress[i];
+    const sp = 0.035 * W.wIntro[i] + 0.070 * W.wVerse[i] + (0.08 + 0.22 * prog) * W.wBuild[i] + 0.13 * W.wDrop[i] + 0.025 * W.wBreak[i] + 0.04 * W.wOutro[i];
+    ang += sp / AFPS; rot[i] = ang;
+    tension[i] = W.wBuild[i] * (0.25 + 0.75 * prog);
+  }
+  const dbp = new Float64Array(N); let v = 0;
+  for (let i = 0; i < N; i++) { if (F.isDownbeat[i]) v = 1; else v *= Math.exp(-1 / (0.25 * AFPS)); dbp[i] = v; }
+  const outroFade = new Float64Array(N);
+  for (let i = 0; i < N; i++) outroFade[i] = W.wOutro[i] * F.sectionProgress[i];
+  const dropStarts = data.sections.filter((s, i) => s.label === 'drop' && (i === 0 || data.sections[i - 1].label !== 'drop')).map(s => s.start);
+  const inhale = new Float64Array(N), explode = new Float64Array(N);
+  for (let i = 0; i < N; i++) {
+    const tt = i / AFPS;
+    for (const ds of dropStarts) {
+      const d0 = ds - 0.10;
+      if (tt >= d0 - 1.45 && tt < d0 - 1.2) inhale[i] = Math.max(inhale[i], 0.30 * (tt - (d0 - 1.45)) / 0.25);
+      else if (tt >= d0 - 1.2 && tt < d0) { const u = (tt - (d0 - 1.2)) / 1.2; inhale[i] = Math.max(inhale[i], 0.30 + 0.70 * u * u * (3 - 2 * u)); }
+      if (tt >= d0 && tt < d0 + 0.9) explode[i] = Math.max(explode[i], Math.exp(-(tt - d0) / 0.28));
+    }
+  }
+  const swapArr = new Float64Array(N);
+  for (let i = 0; i < N; i++) { const bp = F.barIndex[i] + F.barPhase[i]; swapArr[i] = Math.floor(bp / 2) % 2; }
+  const swapE = new Float64Array(N);
+  { const rad = 2; for (let i = 0; i < N; i++) { let s2 = 0, c = 0; for (let j = -rad; j <= rad; j++) { const k = Math.min(N - 1, Math.max(0, i + j)); s2 += swapArr[k]; c++; } const u = s2 / c; swapE[i] = u * u * (3 - 2 * u); } }
+  const outroHold = new Float64Array(N);
+  const outroFade3 = Float64Array.from(outroFade);
+  // The offline v4 page held the outro fade only for the fixed 165.2 s preview end of Burning Sky.
+  // For arbitrary tracks the hold/fade is applied relative to each drop->outro boundary (same shape, no song-specific time).
+  for (let si = 1; si < data.sections.length; si++) {
+    const sec = data.sections[si], prev = data.sections[si - 1];
+    if (sec.label === 'outro' && prev.label === 'drop') {
+      const t0 = sec.start;
+      for (let i = 0; i < N; i++) {
+        const tt = i / AFPS; let h = 0;
+        if (tt >= t0 - 0.6 && tt < t0 + 2.4) h = 1;
+        else if (tt >= t0 + 2.4 && tt < t0 + 3.0) { const u = (tt - (t0 + 2.4)) / 0.6; h = 1 - u * u * (3 - 2 * u); }
+        outroHold[i] = Math.max(outroHold[i], h);
+        if (tt >= t0 - 0.3) {
+          const u = Math.min(1, Math.max(0, (tt - t0) / 2.6));
+          let f = Math.max(outroFade3[i], 0.92 * Math.pow(u, 0.8));
+          if (tt > t0 + 1.8) { const vv = Math.min(1, (tt - (t0 + 1.8)) / 1.8); const s = vv * vv * (3 - 2 * vv); f = f * (1 - s) + outroFade[i] * s; }
+          outroFade3[i] = f;
+        }
+      }
+    }
+  }
+  const travelVel = new Float64Array(N), travelDepth = new Float64Array(N);
+  { let depth = 0;
+    for (let i = 0; i < N; i++) {
+      const prog = F.sectionProgress[i];
+      let v = 0.42 * W.wIntro[i] + 0.62 * W.wVerse[i] + (0.70 + 1.10 * prog) * W.wBuild[i] + 1.35 * W.wDrop[i] + 0.20 * W.wBreak[i] + 0.42 * W.wOutro[i];
+      v *= 1.0 - 0.72 * inhale[i];
+      v += 1.60 * explode[i];
+      v += (0.35 + 1.25 * W.wDrop[i]) * F.kick[i];
+      v = Math.max(v, 0.05);
+      travelVel[i] = v; depth += v / AFPS; travelDepth[i] = depth;
+    } }
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts };
+}
+
+// driver(t): same keys as burningSkyDriver in burning-sky-v4.html
+export function makeDriver(data, scene) {
+  const F = data.frames, N = data.frameCount, AFPS = data.fps;
+  const { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelDepth, travelVel } = scene;
+  const lerp = (a, x) => { const i0 = Math.floor(x), f = x - i0; const c = i => a[Math.max(0, Math.min(N - 1, i))]; return c(i0) * (1 - f) + c(i0 + 1) * f; };
+  const nearest = i => Math.max(0, Math.min(N - 1, i));
+  return function driver(t) {
+    const x = t * AFPS, i = nearest(Math.round(x));
+    const bs = {
+      sub: lerp(F.sub, x), lowMid: lerp(F.lowMid, x), mid: lerp(F.mid, x), high: lerp(F.high, x),
+      kick: F.kick[i], snare: F.snare[i], hat: F.hat[i],
+      beatPhase: F.beatPhase[i], barPhase: F.barPhase[i], barPos: F.barIndex[i] + F.barPhase[i],
+      sectionEnergy: lerp(F.sectionEnergy, x), rot: lerp(rot, x), tension: lerp(tension, x),
+      wIntro: W.wIntro[i], wVerse: W.wVerse[i], wBuild: W.wBuild[i], wDrop: W.wDrop[i], wBreak: W.wBreak[i], wOutro: W.wOutro[i],
+      downbeat: dbp[i], outroFade: outroFade3[i], inhale: inhale[i], explode: explode[i], swap: swapE[i], outroHold: outroHold[i],
+      section: F.section[i], barIndex: F.barIndex[i], isDownbeat: F.isDownbeat[i],
+      travel: lerp(travelDepth, x), travelVel: travelVel[i],
+    };
+    return { beat: [F.barIndex[i], 0], bs };
+  };
+}

@@ -1,21 +1,286 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
-<title>ShadesoN Visualizer · Pass 12ct</title>
-<link rel="stylesheet" href="style.css">
-<script type="importmap">{"imports":{
- "three":"https://unpkg.com/three@0.160.0/build/three.module.js",
- "three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
-</head><body>
-<div id="stage"><div id="pass-tag">PASS 12ct</div>
-  <canvas id="c" width="1080" height="1920"></canvas>
-  <div id="safe-top"></div><div id="safe-bottom"></div>
-  <div id="start"><h1>ShadesoN</h1>
-    <label class="big">LOAD TRACK<input id="file" type="file" accept="audio/*,.mp3,.wav,.m4a" hidden></label>
-    <p>mp3 · wav · m4a</p></div>
-  <div id="bar" class="hidden"><span id="toggle">❚❚ tap to pause</span>
-    <button id="rec" type="button" title="Record 9:16 with audio">● REC</button></div>
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:,">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Burning Sky · Stage 1 Visualizer</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:#e8ecf5}
+  body{height:100vh;height:100dvh}
+  #c{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);height:100vh;height:100dvh;width:calc(100dvh*9/16);max-width:100vw;max-height:calc(100vw*16/9);display:block}
+  .glass{background:rgba(8,10,18,.62);backdrop-filter:blur(18px) saturate(1.2);-webkit-backdrop-filter:blur(18px) saturate(1.2);border:1px solid rgba(255,255,255,.10);box-shadow:0 20px 60px rgba(0,0,0,.55)}
+  #landing{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;transition:opacity .5s;z-index:5}
+  #landing.hidden{opacity:0;pointer-events:none}
+  .card{width:min(440px,100%);border-radius:22px;padding:28px 24px 22px;text-align:center}
+  .card h1{font-size:20px;font-weight:600;margin:0 0 4px;letter-spacing:.2px}
+  .card .sub{font-size:13px;color:#9aa3b8;margin:0 0 18px}
+  #drop{border:1.5px dashed rgba(255,255,255,.22);border-radius:16px;padding:26px 16px;transition:border-color .2s,background .2s}
+  #drop.over{border-color:#7fd3ff;background:rgba(80,170,255,.10)}
+  #drop p{margin:0 0 14px;font-size:14px;color:#c3cadb}
+  button{font:inherit;color:inherit;cursor:pointer;border:0;background:none}
+  .primary{display:inline-block;padding:11px 18px;border-radius:12px;background:linear-gradient(135deg,#2f6bff,#19b6ff);color:#fff;font-weight:600;font-size:14px}
+  .fmt{margin:12px 0 0;font-size:12px;color:#7f889c;letter-spacing:.4px}
+  #status{margin-top:14px;font-size:13px;color:#aeb7cb;min-height:18px}
+  #status.err{color:#ff8a8a}
+  #prog{height:3px;border-radius:2px;background:rgba(255,255,255,.10);margin-top:10px;overflow:hidden;opacity:0;transition:opacity .2s}
+  #prog.on{opacity:1}
+  #prog i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2f6bff,#7fe0ff);transition:width .15s}
+  #hud{position:fixed;left:50%;bottom:max(16px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(520px,calc(100vw - 20px));border-radius:18px;padding:10px 12px;z-index:6;transition:opacity .45s,transform .45s;opacity:0;pointer-events:none}
+  #hud.show{opacity:1;pointer-events:auto}
+  #hud.hide{transform:translate(-50%,12px)}
+  .row{display:flex;align-items:center;gap:10px}
+  .ic{width:38px;height:38px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;background:rgba(255,255,255,.08);flex:none}
+  .ic:hover{background:rgba(255,255,255,.16)}
+  .ic svg{width:18px;height:18px;fill:currentColor}
+  #seek{flex:1;-webkit-appearance:none;appearance:none;height:4px;border-radius:2px;background:rgba(255,255,255,.18);outline:none;margin:0}
+  #seek::-webkit-slider-thumb{-webkit-appearance:none;width:14px;height:14px;border-radius:50%;background:#fff}
+  #seek::-moz-range-thumb{width:14px;height:14px;border-radius:50%;background:#fff;border:0}
+  .time{font-variant-numeric:tabular-nums;font-size:12px;color:#c3cadb;white-space:nowrap}
+  #badge{font-size:11px;text-transform:uppercase;letter-spacing:.8px;padding:3px 8px;border-radius:999px;background:rgba(255,255,255,.10);color:#d6dced}
+  #title{font-size:12px;color:#9aa3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:0}
+  #vol{width:80px;-webkit-appearance:none;appearance:none;height:4px;border-radius:2px;background:rgba(255,255,255,.18)}
+  #vol::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:12px;border-radius:50%;background:#fff}
+  .txt{font-size:12px;padding:7px 10px;border-radius:10px;background:rgba(255,255,255,.08);white-space:nowrap}
+  .row2{margin-top:8px}
+  #dragveil{position:fixed;inset:0;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);z-index:9;font-size:18px;letter-spacing:.3px}
+  #dragveil.on{display:flex}
+  @media (max-width:480px){#vol{width:60px}.card{padding:22px 16px 18px}}
+</style></head>
+<body>
+<canvas id="c" width="540" height="960"></canvas>
+
+<div id="landing">
+  <div class="card glass">
+    <h1>Burning Sky · Stage 1 Visualizer</h1>
+    <p class="sub">Drop an audio file to fly down the tunnel with your music.</p>
+    <div id="drop">
+      <p>Drag &amp; drop an audio file anywhere</p>
+      <label class="primary" for="file">Choose Audio File (.wav / .mp3 / .m4a / .flac)</label>
+      <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg" hidden>
+      <p class="fmt">wav · mp3 · m4a · flac — analysed locally in your browser</p>
+    </div>
+    <div id="status"></div>
+    <div id="prog"><i></i></div>
+  </div>
 </div>
-<script type="module" src="ui.12ct.js"></script>
+
+<div id="hud" class="glass hide" aria-hidden="true">
+  <div class="row">
+    <button id="play" class="ic" aria-label="Play/Pause"></button>
+    <span id="cur" class="time">0:00</span>
+    <input id="seek" type="range" min="0" max="1000" step="0.1" value="0" aria-label="Timeline">
+    <span id="dur" class="time">0:00</span>
+    <span id="badge">—</span>
+  </div>
+  <div class="row row2">
+    <span id="title"></span>
+    <button id="mute" class="ic" aria-label="Mute" style="width:32px;height:32px"></button>
+    <input id="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    <button id="load" class="txt">Load Track</button>
+    <button id="fs" class="ic" aria-label="Fullscreen" style="width:32px;height:32px"></button>
+  </div>
+</div>
+<div id="dragveil">Drop to load track</div>
+<input id="file2" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg" hidden>
+
+<script type="module">
+import { start, setDriver } from './visual.burning-sky.v4.js?v=stage1';
+import { analyzeAudioBuffer, makeDriver, FPS } from './stage1-audio-analyzer.js';
+
+const $ = id => document.getElementById(id);
+const canvas = $('c');
+window.__bsMode = true;
+
+// ---------- idle driver: gentle forward drift of the Stage 1 tunnel before a track is loaded ----------
+let idleDepth = 0, idleLast = 0;
+function idleDriver(t){
+  const dt = Math.max(0, Math.min(0.1, t - idleLast)); idleLast = t; idleDepth += 0.35 * dt;
+  const bs = { sub:0.25, lowMid:0.2, mid:0.2, high:0.15, kick:0, snare:0, hat:0, beatPhase:0, barPhase:(t*0.05)%1, barPos:t*0.2,
+    sectionEnergy:0.3, rot:t*0.035, tension:0, wIntro:1, wVerse:0, wBuild:0, wDrop:0, wBreak:0, wOutro:0,
+    downbeat:0, outroFade:0, inhale:0, explode:0, swap:0, outroHold:0, travel: idleDepth };
+  return { beat:[0,0], bs };
+}
+setDriver(idleDriver);
+start(canvas);
+window.__stage1 = { state: 'idle' };
+
+// ---------- audio graph ----------
+let ctx = null, gain = null, buffer = null, src = null;
+let playing = false, offset = 0, startedAt = 0, duration = 0;
+let driver = null, analysis = null, trackName = '';
+let volume = 1, muted = false;
+
+function ensureCtx(){
+  if (!ctx){
+    const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC();
+    gain = ctx.createGain(); gain.connect(ctx.destination);
+  }
+  if (ctx.state !== 'running') ctx.resume().catch(()=>{});
+  return ctx;
+}
+function position(){
+  if (!buffer) return 0;
+  const p = playing ? offset + (ctx.currentTime - startedAt) : offset;
+  return Math.max(0, Math.min(duration, p));
+}
+function stopSource(){ if (src){ try{ src.onended = null; src.stop(); }catch(e){} try{ src.disconnect(); }catch(e){} src = null; } }
+function play(from){
+  if (!buffer) return;
+  ensureCtx();
+  stopSource();
+  if (from != null) offset = Math.max(0, Math.min(duration, from));
+  if (offset >= duration - 0.01) offset = 0;
+  src = ctx.createBufferSource(); src.buffer = buffer; src.connect(gain);
+  const s = src;
+  src.onended = () => { if (src === s && playing){ playing = false; offset = duration; updatePlayIcon(); } };
+  startedAt = ctx.currentTime;
+  src.start(0, offset);
+  playing = true; updatePlayIcon();
+}
+function pause(){ if (!playing) return; offset = position(); playing = false; stopSource(); updatePlayIcon(); }
+function seek(t){ if (!buffer) return; t = Math.max(0, Math.min(duration, t)); if (playing) play(t); else offset = t; }
+
+// ---------- render loop locked to the audio clock ----------
+let lastShown = -1;
+function tick(){
+  if (buffer && driver){
+    const t = position();
+    window.__setTime(t);
+    if (Math.abs(t - lastShown) > 0.05){ lastShown = t; updateHud(t); }
+    if (!playing && offset >= duration && duration > 0) updatePlayIcon();
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// ---------- loading + analysis ----------
+const landing = $('landing'), statusEl = $('status'), prog = $('prog'), progBar = prog.firstElementChild;
+function setStatus(msg, err=false){ statusEl.textContent = msg; statusEl.classList.toggle('err', err); }
+function setProgress(f){ prog.classList.toggle('on', f != null); progBar.style.width = Math.round((f||0)*100) + '%'; }
+
+async function loadFile(file){
+  if (!file) return;
+  ensureCtx();                       // user gesture: unlock audio on iOS
+  pause();
+  trackName = file.name || 'track';
+  landing.classList.remove('hidden');
+  setStatus('Decoding ' + trackName + ' …'); setProgress(0.02);
+  window.__stage1.state = 'decoding';
+  let buf;
+  try {
+    const ab = await file.arrayBuffer();
+    buf = await new Promise((res, rej) => { const p = ctx.decodeAudioData(ab, res, rej); if (p && p.then) p.then(res, rej); });
+  } catch (e) {
+    setStatus('Could not decode this file. Try .wav, .mp3, .m4a or .flac.', true); setProgress(null);
+    window.__stage1.state = 'error'; window.__stage1.error = String(e && e.message || e);
+    return;
+  }
+  setStatus('Analysing …');
+  window.__stage1.state = 'analysing';
+  try {
+    const tA = performance.now();
+    const res = await analyzeAudioBuffer(buf, (f, label) => { setProgress(f); if (label) setStatus('Analysing … ' + label); });
+    analysis = res; driver = makeDriver(res.data, res.scene);
+    buffer = buf; duration = buf.duration; offset = 0;
+    window.__bsMode = true;
+    setDriver(driver);
+    window.__stage1 = { state: 'ready', data: res.data, scene: res.scene, driver, analysisMs: performance.now() - tA, prof: res.prof,
+      position, seek: (t)=>{ seek(t); window.__setTime(position()); }, play: ()=>play(), pause,
+      summary: summarize(res) };
+    $('title').textContent = trackName;
+    $('dur').textContent = fmt(duration);
+    setStatus(''); setProgress(null);
+    landing.classList.add('hidden');
+    showHud(true);
+    play(0);
+  } catch (e) {
+    console.error(e);
+    setStatus('Analysis failed: ' + (e && e.message || e), true); setProgress(null);
+    window.__stage1.state = 'error';
+  }
+}
+function summarize(res){
+  const d = res.scene.travelDepth; let mono = true; for (let i = 1; i < d.length; i++) if (!(d[i] > d[i-1])) { mono = false; break; }
+  return { bpm: res.data.bpm, sections: res.data.sections.map(s => s.label + ' ' + s.start + '-' + s.end), sectionCount: res.data.sections.length,
+    frames: res.data.frameCount, duration: res.data.duration, kicks: res.data.kicks.length, snares: res.data.snares.length, hats: res.data.hats.length,
+    travelMonotonic: mono, travelEnd: d[d.length-1], analysisMs: Math.round(res.analysisMs) };
+}
+
+$('file').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; loadFile(f); });
+$('file2').addEventListener('change', e => { const f = e.target.files && e.target.files[0]; e.target.value = ''; loadFile(f); });
+$('load').addEventListener('click', () => { ensureCtx(); $('file2').click(); });
+
+// full-viewport drag & drop
+let dragDepth = 0;
+const veil = $('dragveil');
+window.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; if (buffer) veil.classList.add('on'); $('drop').classList.add('over'); });
+window.addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('dragleave', e => { e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth){ veil.classList.remove('on'); $('drop').classList.remove('over'); } });
+window.addEventListener('drop', e => {
+  e.preventDefault(); dragDepth = 0; veil.classList.remove('on'); $('drop').classList.remove('over');
+  const files = e.dataTransfer && e.dataTransfer.files;
+  if (files && files.length) loadFile(files[0]);
+});
+
+// ---------- HUD ----------
+const hud = $('hud');
+let hudTimer = null, hudPinned = false;
+function showHud(force){
+  if (!buffer) return;
+  hud.classList.add('show'); hud.classList.remove('hide'); hud.setAttribute('aria-hidden', 'false');
+  clearTimeout(hudTimer);
+  if (!hudPinned) hudTimer = setTimeout(() => { if (playing && !hudPinned){ hud.classList.remove('show'); hud.classList.add('hide'); hud.setAttribute('aria-hidden', 'true'); } }, 3000);
+}
+function fmt(t){ t = Math.max(0, t || 0); const m = Math.floor(t / 60), s = Math.floor(t % 60); return m + ':' + String(s).padStart(2, '0'); }
+let seeking = false;
+function updateHud(t){
+  if (!seeking) $('seek').value = duration ? (t / duration) * 1000 : 0;
+  $('cur').textContent = fmt(t);
+  const d = driver ? driver(t) : null;
+  if (d && d.bs) $('badge').textContent = d.bs.section || '—';
+}
+const ICON = {
+  play: '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>',
+  pause: '<svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>',
+  vol: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24"><path d="M3 9v6h4l5 5V4L7 9H3zm13.6 3 2.2-2.2-1.4-1.4-2.2 2.2-2.2-2.2-1.4 1.4 2.2 2.2-2.2 2.2 1.4 1.4 2.2-2.2 2.2 2.2 1.4-1.4z"/></svg>',
+  fs: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5v2H6v3zm11-5h5v5h-2V6h-3zM4 15h2v3h3v2H4zm14 3v-3h2v5h-5v-2z"/></svg>',
+};
+function updatePlayIcon(){ $('play').innerHTML = playing ? ICON.pause : ICON.play; }
+function updateMuteIcon(){ $('mute').innerHTML = (muted || volume === 0) ? ICON.mute : ICON.vol; }
+updatePlayIcon(); updateMuteIcon(); $('fs').innerHTML = ICON.fs;
+
+$('play').addEventListener('click', () => { if (!buffer) return; ensureCtx(); if (playing) pause(); else play(); showHud(); });
+$('seek').addEventListener('input', e => { seeking = true; hudPinned = true; const t = (+e.target.value / 1000) * duration; $('cur').textContent = fmt(t); if (!playing) { offset = t; } });
+$('seek').addEventListener('change', e => { const t = (+e.target.value / 1000) * duration; seeking = false; hudPinned = false; seek(t); showHud(); });
+$('vol').addEventListener('input', e => { volume = +e.target.value; muted = false; applyVol(); });
+$('mute').addEventListener('click', () => { muted = !muted; applyVol(); });
+function applyVol(){ if (gain) gain.gain.value = muted ? 0 : volume; updateMuteIcon(); showHud(); }
+
+$('fs').addEventListener('click', async () => {
+  const el = document.documentElement;
+  try {
+    if (document.fullscreenElement || document.webkitFullscreenElement) { await (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen()); }
+    else if (el.requestFullscreen) await el.requestFullscreen();
+    else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+    else hud.classList.toggle('compact');   // iPhone Safari: no element fullscreen; HUD stays toggleable
+  } catch (e) { /* fullscreen denied: ignore */ }
+  showHud();
+});
+
+window.addEventListener('mousemove', () => showHud());
+window.addEventListener('pointerdown', e => { if (!hud.contains(e.target) && buffer) { if (hud.classList.contains('show')) { /* keep visible, restart timer */ } showHud(); } });
+window.addEventListener('keydown', e => {
+  if (!buffer) return;
+  if (e.code === 'Space'){ e.preventDefault(); if (playing) pause(); else { ensureCtx(); play(); } }
+  else if (e.code === 'ArrowRight') seek(position() + 5);
+  else if (e.code === 'ArrowLeft') seek(position() - 5);
+  showHud();
+});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && ctx && ctx.state !== 'running') ctx.resume().catch(()=>{}); });
+</script>
 </body></html>
