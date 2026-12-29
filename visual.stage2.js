@@ -25,9 +25,10 @@ uniform float uBsK;   /* stage 2b: verse CCW spin angle (radians, screen CCW) */
 uniform float uBsL;   /* stage 2d: camera roll / banking into turns (radians) */
 uniform int uBsIters;  /* adaptive tube-solve iteration limit */
 uniform vec4 uBsKey;   /* key light and half vector, computed once per frame */
-uniform vec4 uBsP0;    /* stage 2g: portal (glow, radius, flash, nextBlend) */
-uniform vec4 uBsP1;    /* stage 2g: portal outgoing blended colour (r,g,b,0) */
-uniform vec4 uBsP2;    /* stage 2g: portal incoming blended colour (r,g,b,kickPulse) */
+uniform vec4 uBsP0;    /* stage 2g2: aperture (active, radius, dimIn, nextTension) */
+uniform vec4 uBsP1;    /* stage 2g2: rim colour (r,g,b) and next wIO */
+uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
+uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -911,96 +912,40 @@ vec4 bsLat2(vec2 p, float N, float kL, float cL){
   return vec4(dmin, mod(cnt, 2.), gdir, cellW);
 }
 
-vec3 burningSky(){
-  gTravel = uBsG;
-  // uBsA = (sub, lowMid, mid, high)
-  // uBsB = (kick, snare, hat, barPos)
-  // uBsC = (barPhase, sectionEnergy, rotAngle, tension)
-  // uBsD = (wIntro, wVerse, wBuild, wDrop)
-  // uBsE = (wBreak, wOutro, downbeatPulse, outroFade)
-  // uBsF = (preDropInhale, dropExplode, 0, 0)
+vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
+                    float bendL, float bendMag, vec2 bendDir,
+                    float wI, float wV, float wB, float wD, float wK, float wO,
+                    float outroFade, float outroHold, float tension, float inhale, float explode,
+                    vec4 palW, float dimScale, float isApertureOut) {
   float sub = uBsA.x, low = uBsA.y, high = uBsA.w;
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
-  float barPh = uBsC.x, secE = uBsC.y, rot = uBsC.z, tension = uBsC.w;
-  float wI = uBsD.x, wV = uBsD.y, wB = uBsD.z, wD = uBsD.w;
-  float wK = uBsE.x, wO = uBsE.y, dbp = uBsE.z, outroFade = uBsE.w;
-  float inhale = uBsF.x, explode = uBsF.y;
-  float outroHold = uBsF.w;                  // 1 while the sharp drop lattice is held through the outro entry
+  float barPh = uBsC.x, secE = uBsC.y, dbp = uBsE.z;
   float wIO = clamp(wI + wO*(1. - outroHold), 0., 1.);
   wD = clamp(wD + wO*outroHold, 0., 1.);
 
-  vec2 uv0 = (gl_FragCoord.xy - .5*res)/res.y;
-  // ---- stage 2d: true perspective bent tube ----
-  float shortSide = min(res.x, res.y)/res.y;
-  vec2 bendB = uBsJ*shortSide;
-  float bendL = length(bendB);
-  float bendMag = clamp(bendL/shortSide/0.26, 0., 1.);
-  vec2 bendDir = bendL > 1e-5 ? bendB/bendL : vec2(1., 0.);
-  vec2 scrP = uv0;
-  { // camera roll / banking into turns
-    float ra = uBsL, rc = cos(ra), rs = sin(ra);
-    uv0 = mat2(rc, -rs, rs, rc)*uv0;
-  }
-  float tubeZ = 1.0;
-  vec2 tubeP = uv0;
-  {
-    const float Rtube = 1.0;
-    float z = Rtube/max(length(uv0), 1e-4);
-    vec2 p = uv0;
-    vec2 bUse = bendB;
-    float bMax = 0.30*shortSide;
-    if (length(bUse) > bMax) bUse *= bMax/length(bUse);
-    for (int it = 0; it < uBsIters; it++) {
-      float g = (z*z)/(z*z + 36.0);
-      p = uv0 - bUse*g;
-      float zn = Rtube/max(length(p), 1e-4);
-      // stop once this pixel has converged
-      if (abs(zn - z) <= 0.0015*max(z, 1e-4)) break;
-      // damped geometric mean of depths (same as log-space mix): undamped fixed-point oscillates and folds
-      z = sqrt(max(z, 1e-4)*max(zn, 1e-4));
-    }
-    {
-      float g = (z*z)/(z*z + 36.0);
-      p = uv0 - bUse*g;
-      z = Rtube/max(length(p), 1e-4);
-    }
-    tubeP = p;
-    tubeZ = z;
-    uv0 = p;
-  }
-  float cs = cos(rot), sn = sin(rot);
-  vec2 uv = mat2(cs, -sn, sn, cs)*uv0;
-  { // stage 2b: slow CCW verse spin (screen space counter-clockwise; y is up in uv)
-    float va = uBsK, vc = cos(va), vs = sin(va);
-    uv = mat2(vc, -vs, vs, vc)*uv;   // stage 2e: flipped so the verse spin is counter-clockwise on screen (y up)
-  }
+  vec2 uv = uvBase;
   { // stage 2: beat-stepped lotus (intro/outro) — eased +20 deg ratchet per beat
-    float lw = clamp(uBsD.x + uBsE.y*(1. - uBsF.w), 0., 1.);
+    float lw = clamp(wI + wO*(1. - outroHold), 0., 1.);
     float la = uBsI * lw, lc = cos(la), ls = sin(la);
     uv = mat2(lc, -ls, ls, lc)*uv;
   }
 
   // ---- geometry transforms per section -------------------------------------------------------------------
-  // zoom: buildup tightens, inhale pulls inward (zoom-in), kick punch, explosion pushes outward
   float zoom = 1.0 + 0.16*tension + 0.30*inhale + 0.035*kick*wD + 0.02*kick - 0.10*explode;
   uv /= zoom;
   float r = length(uv);
   float ang = atan(uv.y, uv.x);
-  // inhale: radial pinch toward the centre
   uv *= 1.0 + 0.22*inhale*smoothstep(0.0, 0.7, r);
-  // drop: harmonic wave-ripple distortion
   float rip = wD*(0.020 + 0.012*sub);
   uv *= 1.0 + rip*sin(6.0*ang + 9.0*r - barPos*TAU*0.5) * smoothstep(0.08, 0.35, r);
   uv += wD*0.010*vec2(sin(14.0*uv.y + barPos*TAU), sin(14.0*uv.x - barPos*TAU))*smoothstep(0.1, 0.5, r);
-  // buildup: accelerating spiral twist (angle shear growing toward the core)
   float tw = (0.9*tension + 0.6*inhale);
   float at = atan(uv.y, uv.x) + tw*log(max(length(uv), 0.03))*0.9;
   uv = length(uv)*vec2(cos(at), sin(at));
   r = length(uv);
-  // stage 2 breakdown: lines ripple on every beat (angular sway + radial breathing), driven by kick and sub
   {
-    float bph = fract(barPh*4.0);                  // beat phase from the bar phase
-    float beatPulse = exp(-bph*4.5);               // peaks on every beat stroke, decays before the next
+    float bph = fract(barPh*4.0);
+    float beatPulse = exp(-bph*4.5);
     float bw = wK*clamp(0.70*beatPulse + 0.45*kick + 0.55*sub, 0., 1.3);
     float aw = atan(uv.y, uv.x) + wK*(0.20*beatPulse + 0.10*kick + 0.08*sub)*sin(3.0*r*6.0 + 1.3*sin(ang*2.0) + 2.0*bph);
     float rw = length(uv)*(1.0 + 0.11*bw*sin(ang*5.0 + 10.0*length(uv) + 3.0*bph) + 0.05*wK*beatPulse*sin(16.0*length(uv) - 3.0));
@@ -1009,51 +954,42 @@ vec3 burningSky(){
   }
 
   // ---- lattice parameters per section ----------------------------------------------------------------------
-  float N  = 10.0*wIO + 18.0*wV + 22.0*wB + 20.0*wD + 14.0*wK;   /* stage 2: breakdown 8 -> 14 arms */
-  float kL = 1.45*wIO + 2.10*wV + (2.45 + 0.9*tension)*wB + 2.38*wD + 1.25*wK;   /* stage 2: breakdown 0.55 -> 1.25 */
+  float N  = 10.0*wIO + 18.0*wV + 22.0*wB + 20.0*wD + 14.0*wK;
+  float kL = 1.45*wIO + 2.10*wV + (2.45 + 0.9*tension)*wB + 2.38*wD + 1.25*wK;
   float cL = 0.84;
   vec4 L = bsLat2(uv, max(N, 4.0), kL, cL);
   float dmin = L.x, par = L.y, gdir = L.z, cellW = L.w;
   float prof = smoothstep(0.0, 0.55, dmin/cellW);
   float line = 1. - smoothstep(0.0, 0.20, dmin/cellW);
-  float ridge = smoothstep(0.0, 0.10, dmin/cellW)*(1. - smoothstep(0.16, 0.34, dmin/cellW)); // rib band just inside edges
+  float ridge = smoothstep(0.0, 0.10, dmin/cellW)*(1. - smoothstep(0.16, 0.34, dmin/cellW));
 
-  // breakdown: wide open rings + faint filaments (sparse suspended geometry)
-  float ringF = abs(fract((log(max(r, 0.02)) - gTravel)*4.2 + 0.15*sin(ang*3.0 + t*0.2)) - .5)*2.;   /* stage 2: 2.1 -> 4.2 rings */
+  float ringF = abs(fract((log(max(r, 0.02)) - gTravel)*4.2 + 0.15*sin(ang*3.0 + t*0.2)) - .5)*2.;
   float rings = 1. - smoothstep(0.0, 0.07, ringF);
-  float filF = abs(fract(ang/TAU*12.0 + 0.35*(log(max(r,0.02)) - gTravel) + 0.1) - .5)*2.;   /* stage 2: 6 -> 12 filaments */
+  float filF = abs(fract(ang/TAU*12.0 + 0.35*(log(max(r,0.02)) - gTravel) + 0.1) - .5)*2.;
   float fil = 1. - smoothstep(0.0, 0.045, filF);
-  float latW = 1. - 0.55*wK;                  // stage 2: lattice stays more present in breakdown (was 0.82 fade)
+  float latW = 1. - 0.55*wK;
   float ghost = max(rings*0.9, fil*0.55);
 
-  // verse: cooler radial ribs (clean harmonic spokes) faintly over the spiral
   float ribF = abs(fract(ang/TAU*18.0 + 0.5) - .5)*2.;
   float ribs = (1. - smoothstep(0.0, 0.08, ribF))*smoothstep(0.18, 0.45, r)*(1. - smoothstep(0.75, 1.0, r));
 
   // ---- palettes ---------------------------------------------------------------------------------------------
-  // intro/outro: deep midnight indigo / slate blue, distant embers
   vec3 ioA = vec3(0.020, 0.025, 0.085), ioB = vec3(0.10, 0.14, 0.30), ioSeam = vec3(0.16, 0.20, 0.38);
-  // verse: deep cobalt / electric ice-cyan
   vec3 vA = vec3(0.015, 0.06, 0.32), vB = vec3(0.05, 0.22, 0.70), vAlt = vec3(0.02, 0.30, 0.48), vCyan = vec3(0.25, 0.85, 1.00);
-  // buildup: copper / magenta-violet tension
   vec3 bA = vec3(0.10, 0.03, 0.20), bB = vec3(0.30, 0.08, 0.42), bCop = vec3(0.80, 0.38, 0.16), bMag = vec3(0.75, 0.12, 0.55);
-  // drop: fiery crimson / blazing orange-amber / electric blue
   vec3 dBlueA = vec3(0.01, 0.05, 0.40), dBlueB = vec3(0.02, 0.25, 1.00);
   vec3 dOrg = vec3(1.00, 0.42, 0.04), dAmb = vec3(1.00, 0.66, 0.12), dCrim = vec3(0.85, 0.04, 0.08);
-  // breakdown: indigo-violet & warm taupe filaments
   vec3 kBg = vec3(0.012, 0.010, 0.030), kInd = vec3(0.22, 0.16, 0.42), kTau = vec3(0.42, 0.34, 0.28);
 
   float energy = clamp(0.25 + 0.75*secE, 0., 1.);
-
-  // stage 2f: the two tile colour families trade places in every scene
-  float cpar = mix(par, 1.0 - par, clamp(uBsF.z, 0., 1.));
+  float swap = clamp(uBsF.z, 0., 1.);
+  float cpar = mix(par, 1.0 - par, swap);
 
   // intro/outro cell
   vec3 cIO = mix(ioA, ioB, prof*(0.5 + 0.5*cpar));
   cIO = mix(cIO, ioSeam, line*0.6);
-  // distant embers: sparse warm points drifting, only a few
-  { // stage 2d: embers live in tube space (angle, depth) so they follow the bend
-    float tz = log(max(tubeZ, 1e-3)) + gTravel;
+  {
+    float tz = lzE + gTravel;
     float ta = atan(tubeP.y, tubeP.x);
     vec2 tc = vec2(ta*7.0, tz*5.0);
     vec2 cellE = floor(tc);
@@ -1076,27 +1012,23 @@ vec3 burningSky(){
   cB = mix(cB, bMag, coreT*0.55*prof);
   cB = mix(cB, mix(bCop, bMag, 0.5), line*0.7);
 
-  // drop cell: alternate parity -> electric blue vs fiery warm; bar-synced swap of warm hue amber<->crimson
-  float hueCyc = 0.5 + 0.5*sin(TAU*barPos/2.0);
-  vec3 warm = mix(mix(dCrim, dOrg, prof), dAmb, prof*prof*0.7);
+  // drop cell
+  float hueCyc = 0.5 + 0.5*sin(barPos*TAU*0.25);
+  vec3 warm = mix(dCrim, dOrg, prof);
+  warm = mix(warm, dAmb, prof*prof*0.7);
   warm = mix(warm, mix(dOrg, dCrim, 0.6), hueCyc*0.55*(1. - prof*0.5));
   vec3 blue = mix(dBlueA, dBlueB, prof);
-  // bar-synced polarity swap every 2 bars (smooth-ish via step on bar boundary is ok: palette family change on downbeat)
-  float swap = clamp(uBsF.z, 0., 1.);
   float warmPar = mix(1. - par, par, swap);
   vec3 cD = mix(blue, warm, warmPar);
   vec3 ridgeHi = mix(dAmb, vec3(1.0, 0.85, 0.55), 0.3);
-  { // stage 2: alternate high-energy drop palettes
-    float p1 = uBsH.y, p2 = uBsH.z, p3 = uBsH.w;
-    // 1 deep crimson / ember
+  {
+    float p1 = palW.y, p2 = palW.z, p3 = palW.w;
     vec3 crCool = mix(vec3(0.16, 0.01, 0.05), vec3(0.55, 0.03, 0.10), prof);
     vec3 crWarm = mix(mix(vec3(0.75, 0.05, 0.06), vec3(1.00, 0.30, 0.06), prof), vec3(1.00, 0.55, 0.18), prof*prof*0.6);
     vec3 c1 = mix(crCool, crWarm, warmPar);
-    // 2 electric cyan / violet
     vec3 cyCool = mix(vec3(0.10, 0.02, 0.32), vec3(0.42, 0.10, 0.85), prof);
     vec3 cyWarm = mix(vec3(0.00, 0.45, 0.60), vec3(0.20, 0.95, 1.00), prof);
     vec3 c2 = mix(cyCool, cyWarm, warmPar);
-    // 3 molten orange / indigo
     vec3 oiCool = mix(vec3(0.04, 0.02, 0.28), vec3(0.16, 0.08, 0.70), prof);
     vec3 oiWarm = mix(mix(vec3(0.95, 0.32, 0.02), vec3(1.00, 0.52, 0.05), prof), vec3(1.00, 0.72, 0.20), prof*prof*0.6);
     vec3 c3 = mix(oiCool, oiWarm, warmPar);
@@ -1106,91 +1038,75 @@ vec3 burningSky(){
     vec3 altRidge = (mix(vec3(1.0, 0.55, 0.25), vec3(1.0, 0.75, 0.45), 0.3)*p1 + vec3(0.70, 0.95, 1.0)*p2 + vec3(1.0, 0.70, 0.30)*p3)/ps;
     ridgeHi = mix(ridgeHi, altRidge, clamp(p1 + p2 + p3, 0., 1.));
   }
-  // 3D pillow: dark edge -> lit core, directional lean
-  cD *= 0.55 + 0.45*prof + 0.10*gdir*prof;
-  cD = mix(cD, vec3(0.005, 0.004, 0.012), line*0.92);      // punchy black seams
-  cD += ridgeHi*ridge*warmPar*0.35;  // fiery ridge highlight
+  float dir = 0.82 + 0.30*gdir;
+  cD *= (0.14 + 0.86*prof)*dir;
+  cD *= 1. - line*0.92;
+  cD += ridgeHi*ridge*warmPar*0.35;
 
   // breakdown
   float kPair = 0.5 + 0.5*sin(ang*2.0 + r*4.0);
-  vec3 cK = kBg + mix(kInd, kTau, mix(kPair, 1.0 - kPair, clamp(uBsF.z, 0., 1.)))*ghost*0.75;
+  vec3 cK = kBg + mix(kInd, kTau, mix(kPair, 1.0 - kPair, swap))*ghost*0.75;
   cK += mix(kInd, kTau, cpar)*prof*0.10*latW;
   cK = mix(cK, cK + kInd*0.15, line*latW);
 
   vec3 col = cIO*wIO + cV*wV + cB*wB + cD*wD + cK*wK;
   float wsum = max(wIO + wV + wB + wD + wK, 1e-3);
-  col /= wsum;
-
-  // density / brightness per mood
   float mood = 0.50*wIO + 0.80*wV + (0.62 + 0.25*tension)*wB + 0.98*wD + 1.05*wK;
   col *= mood/wsum * (0.75 + 0.35*energy);
-  // drop contrast: punchier blacks in gaps
   col = mix(col, col*col*1.25, 0.35*wD/wsum);
-  // radial vignette
   col *= mix(1.0, 0.50, smoothstep(0.62, 1.08, r));
 
-  // ---- centre hub ------------------------------------------------------------------------------------------
+  // ---- centre hub & inhale (outer tunnel only; no fixed-orange haze when aperture is open) ----
   vec3 hub = vec3(0.02, 0.02, 0.05);
   hub = mix(hub, vec3(0.10, 0.05, 0.03), wD + 0.5*wB);
   col = mix(hub, col, smoothstep(0.028, 0.100, r));
-
-  // ---- pre-drop inhale: dim outer field, tight glowing ember pinpoint in centre ------------------------------
   col *= 1.0 - 0.82*inhale*smoothstep(0.08, 0.50, r);
-  float pin = exp(-pow(r/(0.045 - 0.018*inhale), 2.0));
-  float pTake = 1.0 - clamp(uBsP0.x, 0., 1.);
-  col += vec3(1.0, 0.48, 0.12)*pin*inhale*1.4*pTake;
-  col += vec3(0.9, 0.30, 0.08)*exp(-pow(r/0.13, 2.0))*inhale*0.25*pTake;
+  if (isApertureOut < 0.5) {
+    float pin = exp(-pow(r/(0.045 - 0.018*inhale), 2.0));
+    col += vec3(1.0, 0.48, 0.12)*pin*inhale*1.4;
+    col += vec3(0.9, 0.30, 0.08)*exp(-pow(r/0.13, 2.0))*inhale*0.25;
+  }
 
-  // ---- drop explosion: outward blast ring right on the drop downbeat ---------------------------------------
+  // ---- drop explosion ----
   float exR = 0.05 + 0.95*(1. - explode);
-  float exRing = exp(-pow((r - exR)/0.09, 2.0))*explode;
   float exRingThin = exp(-pow((r - exR)/0.035, 2.0))*explode;
   col += mix(vec3(1.0, 0.55, 0.12), vec3(1.0, 0.25, 0.08), 0.5)*exRingThin*0.55*(0.25 + 0.75*smoothstep(0.0, 0.5, dot(col, vec3(0.3,0.5,0.2))));
-  col *= 1.0 + 0.45*explode;                                   // multiplicative flash: seams stay dark, edges stay sharp
+  col *= 1.0 + 0.45*explode;
   col += vec3(1.0, 0.45, 0.10)*exp(-pow(r/0.22, 2.0))*explode*0.12*smoothstep(0.0, 0.4, dot(col, vec3(0.3,0.5,0.2)));
 
-  // ---- HIT: kick -> strong outward shockwave ring + warm fiery core bloom ------------------------------------
+  // ---- HIT: kick ----
   float kAmp = kick*(1. - 0.6*inhale);
   float inhQuiet = 1. - 0.92*smoothstep(0.0, 0.25, inhale);
   float ringR = 0.08 + 0.70*(1. - kick);
   float shock = exp(-pow((r - ringR)/0.045, 2.0))*kAmp;
   float shock2 = exp(-pow((r - ringR*0.82)/0.025, 2.0))*kAmp;
-  float kOpen = 1. - 0.80*explode;   // keep the drop-impact lattice crisp; restore kick punch afterwards
+  float kOpen = 1. - 0.80*explode;
   col += vec3(1.0, 0.50, 0.10)*shock*mix(0.55, 0.85, kOpen)*(0.35 + 0.65*smoothstep(0.0, 0.45, dot(col, vec3(0.3,0.5,0.2))));
   col += vec3(1.0, 0.20, 0.06)*shock2*0.45;
   float bloom = exp(-pow(r/0.22, 2.0))*kAmp;
   col += mix(vec3(0.95, 0.22, 0.05), vec3(1.0, 0.55, 0.10), 0.5)*bloom*mix(0.30, 0.75, kOpen)*smoothstep(0.0, 0.30, dot(col, vec3(0.3,0.5,0.2)));
-  col *= 1.0 + mix(0.46, 0.30, kOpen)*kAmp*exp(-pow(r/0.30, 2.0));   /* v4: slightly stronger drop kick contrast (multiplicative: black seams stay black) */
+  col *= 1.0 + mix(0.46, 0.30, kOpen)*kAmp*exp(-pow(r/0.30, 2.0));
   col *= 1.0 + 0.17*kAmp*smoothstep(0.15, 0.7, r);
 
-  // ---- HIT: snare -> outer-rim/ridge snap + ice-white / electric-cyan accent across ribs ---------------------
+  // ---- HIT: snare ----
   float rim = smoothstep(0.50, 0.70, r)*(1. - smoothstep(0.88, 1.05, r));
   vec3 ice = vec3(0.75, 0.95, 1.00);
-  float snr = snare*inhQuiet*(1. - 0.5*kick)*(0.30 + 0.70*clamp(wD + 0.6*wB + 0.5*wV, 0., 1.));   // gentle in quiet intro/outro                      // kick frames stay warm; snare reads on its own
-  col += ice*ridge*snr*0.70;                              // ribs flash ice-cyan
-  col += vec3(0.90, 0.98, 1.00)*rim*snr*(0.15 + 0.85*ridge)*0.55;   // outer rim snap on the ridges only
-  col = mix(col, col*vec3(0.78, 0.94, 1.18), 0.30*snr);    // cool tint so snare reads opposite to warm kick
+  float snr = snare*inhQuiet*(1. - 0.5*kick)*(0.30 + 0.70*clamp(wD + 0.6*wB + 0.5*wV, 0., 1.));
+  col += ice*ridge*snr*0.70;
+  col += vec3(0.90, 0.98, 1.00)*rim*snr*(0.15 + 0.85*ridge)*0.55;
+  col = mix(col, col*vec3(0.78, 0.94, 1.18), 0.30*snr);
 
-  // ---- HIT: hat -> high-frequency micro-shimmer / glittering outer petal edges -------------------------------
+  // ---- HIT: hat ----
   float outer = smoothstep(0.55, 0.85, r);
   vec2 gp = gl_FragCoord.xy;
-  float grain = h21(floor(gp/1.5) + floor(t*30.0)*0.731);
-  // sparse pinpoint glints: coarse cells, only a few lit per hit, concentrated on outer petal edges/tips
-  vec2 cell = floor(gp/5.0);
-  float gh = h21(cell + floor(t*30.0)*0.917);
-  vec2 cf = fract(gp/5.0) - 0.5;
-  float dot_ = 1. - smoothstep(0.12, 0.42, length(cf));
-  float tipBand = smoothstep(0.30, 0.42, r);   // r is height-normalised: corners reach only ~0.57, so outer petals sit near 0.32-0.55
-  float hatIso = hat*(1. - 0.55*kick)*(1. - 0.45*snare)*inhQuiet;   // isolated hats read as sparkle, not brightening
-  // crisp sparks riding the outer petal edges (same edge mask that made v2 hats visible, kept outer-only)
-  // sparse crisp pinpoints on outer petal edges/tips, not a noisy grain wash
+  float tipBand = smoothstep(0.30, 0.42, r);
+  float hatIso = hat*(1. - 0.55*kick)*(1. - 0.45*snare)*inhQuiet;
   vec2 cellP = floor(gp/7.0);
   float ghP = h21(cellP + floor(t*30.0)*0.917);
   vec2 cfP = fract(gp/7.0) - 0.5;
   float pinDot = step(0.86, ghP)*(1. - smoothstep(0.06, 0.24, length(cfP)));
   float edgeMask = max(ridge, line);
   col += vec3(1.0, 0.98, 0.92)*pinDot*edgeMask*tipBand*hatIso*5.5;
-  // a few brighter star glints right on the seams
   float star = step(0.93, ghP)*(1. - smoothstep(0.02, 0.16, length(cfP)));
   col += vec3(1.0, 1.0, 0.95)*star*edgeMask*tipBand*hatIso*3.0;
   float micro = 0.5 + 0.5*sin(ang*90.0 + r*160.0 + t*20.0);
@@ -1199,10 +1115,9 @@ vec3 burningSky(){
   col *= 1.0 + 0.04*dbp*wD;
   col *= 1.0 + 0.06*low;
   col *= 1.0 - 0.88*outroFade;
-  col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);   /* v4: lift intro/breakdown/late-outro floor, seams scale with it (stay dark) */
+  col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);
 
   // ---- stage 2e: polished metallic cells; pulses make the metal shine ----
-  float lzE = log(max(tubeZ, 1e-3));
   {
     float dn = dmin/max(cellW, 1e-4);
     vec2 gdm = vec2(dFdx(dmin), dFdy(dmin));
@@ -1210,7 +1125,6 @@ vec3 burningSky(){
     vec2 inward = gln > 1e-7 ? gdm/gln : vec2(0.0);
     float slope = (1.0 - smoothstep(0.10, 0.50, dn))*1.6;
     vec3 Nm = normalize(vec3(-inward*slope, 1.0));
-    vec3 V = vec3(0.0, 0.0, 1.0);
     vec3 Hk = uBsKey.xyz;
     float nh = max(Nm.z, 0.0), nh2 = nh*nh;
     float nh4 = nh2*nh2, nh8 = nh4*nh4, nh16 = nh8*nh8;
@@ -1241,22 +1155,21 @@ vec3 burningSky(){
     col = col*(0.78 + 0.22*prof) + spec*0.85;
     col = mix(col, col*0.12, line*0.6);
   }
-  // ---- stage 2d: bend shading from wall direction vs bend, then strong black depth fog ----
+  // ---- stage 2d: bend shading ----
   if (bendL > 1e-5) {
     vec2 nwall = length(tubeP) > 1e-4 ? tubeP/length(tubeP) : vec2(0.);
     float side = dot(nwall, bendDir);
     float inner = smoothstep(-0.15, 0.75, side);
-    float outer = smoothstep(0.15, 0.85, -side);
+    float outerS = smoothstep(0.15, 0.85, -side);
     float radial = smoothstep(0.03, 0.28, length(tubeP));
-    float shade = 1.0 - 0.34*bendMag*inner*radial + 0.18*bendMag*outer*radial;
-    shade += 0.08*bendMag*outer*smoothstep(0.28, 0.55, length(scrP));
+    float shade = 1.0 - 0.34*bendMag*inner*radial + 0.18*bendMag*outerS*radial;
+    shade += 0.08*bendMag*outerS*smoothstep(0.28, 0.55, length(scrP));
     col *= shade;
   }
   // ---- stage 2e: sharp infinitely deep centre ----
   {
     float rp = length(tubeP);
-    float lz = lzE;
-    float dim = exp(-0.78*max(lz - 0.7, 0.0));
+    float dim = exp(-0.78*max(lzE - 0.7, 0.0));
     float pinR = 0.025*shortSide;
     float pin = smoothstep(pinR*0.40, pinR, rp);
     float cellPx = cellW*res.y/max(zoom, 0.1);
@@ -1266,58 +1179,100 @@ vec3 burningSky(){
     col *= mix(1.0, detail, 0.35);
     col *= dim*pin;
   }
-  // ---- stage 2g: portal hole transition (analytic radial glow, approach, pass-through) ----
-  if (uBsP0.x > 1e-4 || uBsP0.z > 1e-4) {
-    float pGlow = clamp(uBsP0.x, 0., 1.);
-    float pRad  = max(uBsP0.y, 0.004);
-    float pFl   = clamp(uBsP0.z, 0., 1.);
-    float pNext = clamp(uBsP0.w, 0., 1.);
-    vec3 pOut   = uBsP1.rgb;
-    vec3 pIn    = uBsP2.rgb;
-    float pKick = uBsP2.w;
-    float rp = length(tubeP);
-    float pAng = atan(tubeP.y, tubeP.x);
+  return col * dimScale;
+}
 
-    // Swirling tunnel depth inside the glowing opening
-    float swirl = 0.5 + 0.5*sin(6.0*pAng + 10.0*log(max(rp, 0.015)) - gTravel*3.6);
-    float ringTex = 0.72 + 0.28*swirl;
+vec3 burningSky(){
+  gTravel = uBsG;
+  float rot = uBsC.z, tension = uBsC.w;
+  float wI = uBsD.x, wV = uBsD.y, wB = uBsD.z, wD = uBsD.w;
+  float wK = uBsE.x, wO = uBsE.y, outroFade = uBsE.w;
+  float inhale = uBsF.x, explode = uBsF.y, outroHold = uBsF.w;
 
-    // Outgoing blend in outer halo; incoming blend bleeding into the core during final beats
-    float coreMix = clamp(pNext * (1.0 - smoothstep(0.0, pRad*1.25, rp)) + pNext*pNext*0.55, 0., 1.);
-    vec3 pCol = mix(pOut, pIn, coreMix);
-
-    // Analytic disc + bright portal rim + soft radial bloom (no post-blur)
-    float disc = 1.0 - smoothstep(pRad*0.55, pRad*1.06, rp);
-    float haloW = max(min(pRad, 0.40)*0.80, 0.055);
-    float halo = exp(-rp / haloW) * (0.40 + 0.60*pGlow);
-    float rimGlow = exp(-pow((rp - pRad*0.90)/max(min(pRad, 0.50)*0.22, 0.024), 2.0));
-
-    // Gentle kick pulse on the glow
-    float kP = 1.0 + 0.24*pKick;
-
-    // Portal interior: vivid saturated colour with bright core; becomes translucent as you pass through
-    // so the incoming tunnel's dark seams and metallic facets emerge sharply inside the glowing rim
-    float innerCore = exp(-pow(rp / max(min(pRad, 0.36)*0.55, 0.02), 2.0));
-    float openThru = smoothstep(0.55, 0.98, pRad);
-    vec3 pBody = pCol * (0.75 + 0.85*innerCore) * ringTex * kP;
-    pBody += mix(pCol, vec3(1.0), 0.30) * innerCore * innerCore * 0.45 * pGlow;
-
-    // Before pass-through: opaque glowing portal disc at the far end; at pass-through: opens up into the new tunnel
-    float discOpacity = mix(0.90, 0.26, openThru);
-    float discA = clamp(disc * pGlow * discOpacity, 0., 0.90);
-    col = mix(col, pBody, discA);
-    // Keep outer bloom and glowing portal rim strong and saturated
-    col += pCol * (halo * 0.38 * (1.0 - 0.55*openThru) + rimGlow * 0.65) * pGlow * kP;
-
-    // Pass-through flash right on the boundary: multiplicative lift + radial saturated core glow
-    // (preserves tunnel seams & contrast so frames never go flat or white-clipped)
-    if (pFl > 1e-4) {
-      float flCore = exp(-rp / 0.32);
-      float flRing = exp(-pow((rp - (0.18 + 0.55*(1.0 - pFl))) / 0.14, 2.0));
-      col *= 1.0 + pFl * (0.85 + 0.70*flCore);
-      col += mix(pIn, vec3(1.0), 0.22) * pFl * (0.42*flCore + 0.32*flRing) * (0.80 + 0.20*swirl);
-    }
+  vec2 uv0 = (gl_FragCoord.xy - .5*res)/res.y;
+  // ---- stage 2d: true perspective bent tube ----
+  float shortSide = min(res.x, res.y)/res.y;
+  vec2 bendB = uBsJ*shortSide;
+  float bendL = length(bendB);
+  float bendMag = clamp(bendL/shortSide/0.26, 0., 1.);
+  vec2 bendDir = bendL > 1e-5 ? bendB/bendL : vec2(1., 0.);
+  vec2 scrP = uv0;
+  { // camera roll / banking into turns
+    float ra = uBsL, rc = cos(ra), rs = sin(ra);
+    uv0 = mat2(rc, -rs, rs, rc)*uv0;
   }
+  float tubeZ = 1.0;
+  vec2 tubeP = uv0;
+  {
+    const float Rtube = 1.0;
+    float z = Rtube/max(length(uv0), 1e-4);
+    vec2 p = uv0;
+    vec2 bUse = bendB;
+    float bMax = 0.30*shortSide;
+    if (length(bUse) > bMax) bUse *= bMax/length(bUse);
+    for (int it = 0; it < uBsIters; it++) {
+      float g = (z*z)/(z*z + 36.0);
+      p = uv0 - bUse*g;
+      float zn = Rtube/max(length(p), 1e-4);
+      if (abs(zn - z) <= 0.0015*max(z, 1e-4)) break;
+      z = sqrt(max(z, 1e-4)*max(zn, 1e-4));
+    }
+    {
+      float g = (z*z)/(z*z + 36.0);
+      p = uv0 - bUse*g;
+      z = Rtube/max(length(p), 1e-4);
+    }
+    tubeP = p;
+    tubeZ = z;
+    uv0 = p;
+  }
+  float lzE = log(max(tubeZ, 1e-3));
+  float cs = cos(rot), sn = sin(rot);
+  vec2 uvBase = mat2(cs, -sn, sn, cs)*uv0;
+  { // stage 2b/2e/2f: CCW verse spin
+    float va = uBsK, vc = cos(va), vs = sin(va);
+    uvBase = mat2(vc, -vs, vs, vc)*uvBase;
+  }
+
+  vec3 col;
+  // ---- stage 2g2: crisp expanding-hole aperture (perf skip outside transition windows) ----
+  if (uBsP0.x > 0.5) {
+    float pRad = uBsP0.y;
+    float pDimIn = uBsP0.z;
+    float pNextT = uBsP0.w;
+    float rp = length(tubeP);
+    float px = 1.0 / res.y;
+    float band = 2.5 * px;
+    float nwIO = uBsP1.w;
+    float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
+
+    if (rp < pRad - band) {
+      // Strictly inside the aperture: render ONLY the sharp next tunnel (1 lattice eval)
+      col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                           nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+    } else if (rp > pRad + band) {
+      // Strictly outside the aperture: render ONLY the current outgoing tunnel (1 lattice eval)
+      col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                           wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+    } else {
+      // Thin 5-pixel anti-aliased rim band: blend cleanly + crisp 2 px metallic rim line (no bloom)
+      vec3 cOut = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                                 wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+      vec3 cIn  = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                                 nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+      float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
+      col = mix(cOut, cIn, edge);
+      float rimLine = 1.0 - smoothstep(0.5*px, 2.2*px, abs(rp - pRad));
+      float rimAng = atan(tubeP.y, tubeP.x);
+      float rimSpec = 0.78 + 0.32*(0.5 + 0.5*cos(2.0*rimAng - t*1.8));
+      vec3 rimCol = uBsP1.rgb * (1.20 + 0.35*rimSpec);
+      col = mix(col, rimCol, rimLine * 0.85 * smoothstep(0.015, 0.032, pRad));
+    }
+  } else {
+    col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0);
+  }
+
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
   col += (bayer4(gl_FragCoord.xy) - .5)/255.;
@@ -1481,7 +1436,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1512,9 +1467,19 @@ export function start(canvas){
       gl.uniform1f(BU.uBsI, bs.lotusRot||0);
       gl.uniform2f(BU.uBsJ, bs.bendX||0, bs.bendY||0);
       gl.uniform1f(BU.uBsK, bs.verseSpin||0);
-      gl.uniform4f(BU.uBsP0, bs.portalGlow||0, bs.portalRad||0, bs.portalFlash||0, bs.portalNext||0);
-      const po = bs.portalOut || [0,0,0]; gl.uniform4f(BU.uBsP1, po[0], po[1], po[2], 0);
-      const pi = bs.portalIn  || [0,0,0]; gl.uniform4f(BU.uBsP2, pi[0], pi[1], pi[2], bs.kick||0);
+      const ap = bs.portal;
+      if (ap && ap.active) {
+        gl.uniform4f(BU.uBsP0, 1, ap.rad, ap.dimIn, ap.nextTension||0);
+        const rc = ap.rimCol || [1,1,1];
+        const nw = ap.nextW || {};
+        const nwIO = (nw.wIntro||0) + (nw.wOutro||0);
+        gl.uniform4f(BU.uBsP1, rc[0], rc[1], rc[2], nwIO);
+        gl.uniform4f(BU.uBsP2, nw.wVerse||0, nw.wBuild||0, nw.wDrop||0, nw.wBreak||0);
+        const npw = ap.nextPalW || [1,0,0,0];
+        gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
+      } else {
+        gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
+      }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
         let acc = 0, wsum = 0;
