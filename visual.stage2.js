@@ -965,7 +965,7 @@ vec3 burningSky(){
   vec2 uv = mat2(cs, -sn, sn, cs)*uv0;
   { // stage 2b: slow CCW verse spin (screen space counter-clockwise; y is up in uv)
     float va = uBsK, vc = cos(va), vs = sin(va);
-    uv = mat2(vc, vs, -vs, vc)*uv;
+    uv = mat2(vc, -vs, vs, vc)*uv;   // stage 2e: flipped so the verse spin is counter-clockwise on screen (y up)
   }
   { // stage 2: beat-stepped lotus (intro/outro) — eased +20 deg ratchet per beat
     float lw = clamp(uBsD.x + uBsE.y*(1. - uBsF.w), 0., 1.);
@@ -1188,6 +1188,43 @@ vec3 burningSky(){
   col *= 1.0 + 0.06*low;
   col *= 1.0 - 0.88*outroFade;
   col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);   /* v4: lift intro/breakdown/late-outro floor, seams scale with it (stay dark) */
+
+  // ---- stage 2e: polished metallic cells; pulses make the metal shine ----
+  {
+    float dn = dmin/max(cellW, 1e-4);
+    vec2 gdm = vec2(dFdx(dmin), dFdy(dmin));
+    float gln = length(gdm);
+    vec2 inward = gln > 1e-7 ? gdm/gln : vec2(0.0);
+    float slope = (1.0 - smoothstep(0.10, 0.50, dn))*1.6;
+    vec3 Nm = normalize(vec3(-inward*slope, 1.0));
+    vec3 V = vec3(0.0, 0.0, 1.0);
+    float keyA = t*0.35;
+    vec3 Lk = normalize(vec3(cos(keyA), sin(keyA), 0.60));
+    vec3 Hk = normalize(Lk + V);
+    float spH = pow(max(dot(Nm, V), 0.0), 36.0);
+    float spK = pow(max(dot(Nm, Hk), 0.0), 22.0);
+    vec3 Rm = reflect(-V, Nm);
+    float tzE = log(max(tubeZ, 1e-3)) + gTravel;
+    float taE = atan(tubeP.y, tubeP.x);
+    float env = 0.5 + 0.5*sin(5.0*Rm.x + 3.0*Rm.y + 2.0*taE + 1.7*tzE);
+    float streak = pow(0.5 + 0.5*sin(11.0*Rm.y + 4.0*tzE + 1.3*Rm.x), 8.0);
+    float fres = pow(1.0 - max(dot(Nm, V), 0.0), 3.0);
+    float mx = max(max(col.r, col.g), max(col.b, 1e-3));
+    vec3 tint = mix(vec3(1.0), col/mx, 0.80);
+    float kShine = kick*(1.0 + 1.3*wD) + 0.8*explode;
+    float specGain = 0.30 + 1.25*kShine;
+    float sw = 0.5 + 0.5*cos(taE*2.0 + tzE*2.5 - t*3.0);
+    float snGlint = snare*pow(sw, 6.0);
+    float hcell = h21(floor(vec2(taE*14.0, tzE*9.0)) + floor(t*24.0)*0.37);
+    float hatSp = hat*ridge*step(0.80, hcell);
+    float metal = (spH*0.55 + spK*0.45)*specGain + (env*0.10 + streak*0.22)*(0.7 + 0.9*kShine) + fres*0.18;
+    metal += snGlint*(0.35 + spK + spH)*1.1;
+    float body = smoothstep(0.0, 0.16, dn);
+    vec3 spec = tint*metal*body;
+    spec += vec3(1.0, 0.98, 0.92)*hatSp*0.9*body;
+    col = col*(0.78 + 0.22*prof) + spec*0.85;
+    col = mix(col, col*0.12, line*0.6);
+  }
   // ---- stage 2d: bend shading from wall direction vs bend, then strong black depth fog ----
   if (bendL > 1e-5) {
     vec2 nwall = length(tubeP) > 1e-4 ? tubeP/length(tubeP) : vec2(0.);
@@ -1199,16 +1236,19 @@ vec3 burningSky(){
     shade += 0.08*bendMag*outer*smoothstep(0.28, 0.55, length(scrP));
     col *= shade;
   }
+  // ---- stage 2e: sharp infinitely deep centre ----
   {
-    float lod = smoothstep(0.012, 0.075, length(tubeP));
-    float fw = fwidth(log(max(tubeZ, 1e-3)));
-    lod *= 1.0 - smoothstep(0.35, 1.2, fw);
-    col = mix(vec3(0.0), col, lod);
-  }
-  {
-    float fogNear = smoothstep(0.010, 0.16, length(tubeP));
-    float fog = fogNear*fogNear;
-    col *= fog;
+    float rp = length(tubeP);
+    float lz = log(max(tubeZ, 1e-3));
+    float dim = exp(-0.78*max(lz - 0.7, 0.0));
+    float pinR = 0.025*shortSide;
+    float pin = smoothstep(pinR*0.40, pinR, rp);
+    float cellPx = cellW*res.y/max(zoom, 0.1);
+    float detail = smoothstep(0.6, 1.6, cellPx);
+    float lum = dot(col, vec3(0.333));
+    col = mix(vec3(lum), col, 0.35 + 0.65*detail);
+    col *= mix(1.0, detail, 0.35);
+    col *= dim*pin;
   }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
