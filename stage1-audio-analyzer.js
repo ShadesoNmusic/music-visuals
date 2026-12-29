@@ -613,17 +613,6 @@ export function buildScene(data) {
       }
     }
   }
-  const travelVel = new Float64Array(N), travelDepth = new Float64Array(N);
-  { let depth = 0;
-    for (let i = 0; i < N; i++) {
-      const prog = F.sectionProgress[i];
-      let v = 0.42 * W.wIntro[i] + 0.62 * W.wVerse[i] + (0.70 + 1.10 * prog) * W.wBuild[i] + 1.35 * W.wDrop[i] + 0.62 * W.wBreak[i] + 0.42 * W.wOutro[i];   // Stage 2: faster breakdown flow (was 0.20)
-      v *= 1.0 - 0.72 * inhale[i];
-      v += 1.60 * explode[i];
-      v += (0.35 + 1.25 * W.wDrop[i]) * F.kick[i];
-      v = Math.max(v, 0.05);
-      travelVel[i] = v; depth += v / AFPS; travelDepth[i] = depth;
-    } }
   // ---- Stage 2: drop palette plan. 0 = signature blue/gold (biggest peak drop only), then rotate 1 crimson/ember, 2 cyan/violet, 3 orange/indigo ----
   const palNames = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
   const palette = new Uint8Array(N);
@@ -651,6 +640,167 @@ export function buildScene(data) {
       else if (next >= 0) palette[k] = next;
     }
   }
+  // ---- Stage 2g: deterministic portal hole transitions at every scene or palette change ----
+  const portals = [];
+  const portalGlow = new Float64Array(N), portalRad = new Float64Array(N), portalFlash = new Float64Array(N), portalNext = new Float64Array(N);
+  const portalOutR = new Float64Array(N), portalOutG = new Float64Array(N), portalOutB = new Float64Array(N);
+  const portalInR = new Float64Array(N), portalInG = new Float64Array(N), portalInB = new Float64Array(N);
+  const portalRush = new Float64Array(N);
+  {
+    const P = data.beatPeriod || (60 / (data.bpm || 120));
+    const barDur = 4 * P;
+    const endT = N / AFPS;
+    const srgbToLin = c => Math.pow(Math.max(0, c), 2.2);
+    const linToSrgb = c => Math.pow(Math.max(0, c), 1 / 2.2);
+    // Hue-preserving, saturated linear-light blend of two sRGB palette colours (never grey)
+    const blendPair = (a, b) => {
+      const al = a.map(srgbToLin), bl = b.map(srgbToLin);
+      let m = [0.5 * (al[0] + bl[0]), 0.5 * (al[1] + bl[1]), 0.5 * (al[2] + bl[2])];
+      const mn = Math.min(m[0], m[1], m[2]);
+      const mx = Math.max(m[0], m[1], m[2], 1e-6);
+      // Remove grey floor proportionally when colours are complementary so hue stays vivid
+      const sat = (mx - mn) / mx;
+      const floorCut = sat < 0.75 ? 0.86 : 0.45;
+      m = m.map(v => Math.max(0, v - mn * floorCut));
+      const mx2 = Math.max(m[0], m[1], m[2], 1e-6);
+      // Normalise peak to luminous linear intensity and convert back to sRGB
+      const out = m.map(v => linToSrgb(Math.min(1, (v / mx2) * 0.92)));
+      return out.map(v => Math.round(v * 1000) / 1000);
+    };
+    const PAIR = {
+      intro:     [[0.06, 0.09, 0.30], [0.16, 0.25, 0.56]],
+      outro:     [[0.06, 0.09, 0.30], [0.16, 0.25, 0.56]],
+      verse:     [[0.05, 0.22, 0.70], [0.22, 0.82, 1.00]],
+      buildup:   [[0.75, 0.12, 0.55], [0.80, 0.38, 0.16]],
+      breakdown: [[0.22, 0.16, 0.48], [0.46, 0.35, 0.26]],
+      'drop:0':  [[0.02, 0.25, 1.00], [1.00, 0.66, 0.12]], // blue-gold
+      'drop:1':  [[0.55, 0.03, 0.10], [1.00, 0.36, 0.08]], // crimson-ember
+      'drop:2':  [[0.42, 0.10, 0.85], [0.20, 0.95, 1.00]], // cyan-violet
+      'drop:3':  [[0.16, 0.08, 0.70], [1.00, 0.52, 0.05]], // orange-indigo
+    };
+    const colourFor = (label, palIdx) => {
+      const key = label === 'drop' ? 'drop:' + (palIdx | 0) : label;
+      const pair = PAIR[key] || PAIR.verse;
+      return blendPair(pair[0], pair[1]);
+    };
+    const palAt = t => {
+      const i = Math.max(0, Math.min(N - 1, Math.round(t * AFPS)));
+      return palette[i] | 0;
+    };
+    const smoothstep = (e0, e1, x) => {
+      const u = Math.min(1, Math.max(0, (x - e0) / Math.max(1e-6, e1 - e0)));
+      return u * u * (3 - 2 * u);
+    };
+
+    // 1. Collect all section boundaries
+    const rawPortals = [];
+    for (let si = 1; si < data.sections.length; si++) {
+      const prev = data.sections[si - 1], next = data.sections[si];
+      if (prev.label === next.label) continue;
+      const tB = next.start;
+      const prevDur = prev.end - prev.start;
+      const prevPal = palAt(Math.max(prev.start, tB - 0.5));
+      const nextPal = palAt(Math.min(endT - 0.05, tB + 0.5));
+      const isDropIn = next.label === 'drop';
+      // 1-2 bars lead-in, clamped so it never overlaps the previous transition's 0.5 s tail
+      const wantLead = isDropIn ? Math.min(2 * barDur, Math.max(1.2 * barDur, 2.4)) : 1.75 * barDur;
+      const lead = Math.max(0.9, Math.min(wantLead, prevDur - 0.65));
+      const tail = 0.48; // hole returns to black within 0.5 s
+      rawPortals.push({
+        t: Math.round(tB * 1000) / 1000,
+        from: prev.label + (prev.label === 'drop' ? ':' + palNames[prevPal] : ''),
+        to: next.label + (next.label === 'drop' ? ':' + palNames[nextPal] : ''),
+        kind: isDropIn ? 'buildup-drop' : 'section',
+        lead: Math.round(lead * 1000) / 1000,
+        tail,
+        strength: 1.0,
+        colOut: colourFor(prev.label, prevPal),
+        colIn: colourFor(next.label, nextPal),
+      });
+    }
+    // 2. Also detect any mid-section drop palette changes (short, subtle portal)
+    for (let i = 1; i < N; i++) {
+      if (lab2[i] === 'drop' && lab2[i - 1] === 'drop' && palette[i] !== palette[i - 1]) {
+        const tB = i / AFPS;
+        if (rawPortals.some(p => Math.abs(p.t - tB) < barDur)) continue;
+        rawPortals.push({
+          t: Math.round(tB * 1000) / 1000,
+          from: 'drop:' + palNames[palette[i - 1]],
+          to: 'drop:' + palNames[palette[i]],
+          kind: 'palette',
+          lead: Math.round(Math.min(1.0 * barDur, 1.4) * 1000) / 1000,
+          tail: 0.40,
+          strength: 0.65,
+          colOut: colourFor('drop', palette[i - 1]),
+          colIn: colourFor('drop', palette[i]),
+        });
+      }
+    }
+    rawPortals.sort((a, b) => a.t - b.t);
+    for (const p of rawPortals) portals.push(p);
+
+    // 3. Evaluate portal curves per frame (strictly 0 outside [t - lead, t + tail])
+    for (let i = 0; i < N; i++) {
+      const tt = i / AFPS;
+      let bestP = null, bestW = 0;
+      for (const p of portals) {
+        if (tt >= p.t - p.lead && tt <= p.t + p.tail) {
+          const w = tt <= p.t ? (tt - (p.t - p.lead)) / p.lead : 1 - (tt - p.t) / p.tail;
+          if (w >= bestW) { bestW = w; bestP = p; }
+        }
+      }
+      if (!bestP) continue;
+      const p = bestP;
+      const dt = tt - p.t; // negative before boundary, positive after
+      const approachDur = p.kind === 'palette' ? 0.45 : Math.min(0.75, Math.max(0.50, 1.75 * P));
+      const bleedDur = Math.min(p.lead * 0.65, 2.5 * P);
+      let glow = 0, rad = 0, fl = 0, nxt = 0, rush = 0;
+
+      if (dt <= 0) {
+        const u = 1 + dt / p.lead; // 0 at start of glow-up -> 1 at boundary
+        const gBase = smoothstep(0, 0.75, u);
+        const app = smoothstep(-approachDur, 0, dt);
+        glow = p.strength * Math.min(1, 0.60 * gBase + 0.40 * app);
+        // Pinpoint -> glowing disc (~0.11) -> accelerates steeply in final beats to fill screen (~0.90) right on boundary
+        rad = 0.014 + 0.105 * Math.pow(gBase, 1.30) + 0.78 * Math.pow(app, 2.75);
+        nxt = smoothstep(-bleedDur, 0, dt);
+        // Crisp pass-through flash peaks right on the boundary downbeat
+        fl = p.strength * Math.pow(smoothstep(-0.22, 0, dt), 1.35) * 0.95;
+        rush = p.strength * Math.pow(app, 1.65);
+      } else {
+        // Post-boundary: glowing rim sweeps past screen edge while flash clears quickly; new hole returns to black <= 0.48 s
+        const v = dt / p.tail; // 0 -> 1
+        const clear = 1 - smoothstep(0, 1, v);
+        glow = p.strength * Math.pow(clear, 2.1);
+        rad = 0.90 + 0.45 * smoothstep(0, 0.45, v);
+        nxt = 1.0;
+        fl = p.strength * Math.exp(-dt / 0.095) * (1 - smoothstep(0.55, 1.0, v));
+        rush = p.strength * Math.exp(-dt / 0.16) * 0.45;
+      }
+
+      portalGlow[i] = glow;
+      portalRad[i] = rad;
+      portalFlash[i] = fl;
+      portalNext[i] = nxt;
+      portalOutR[i] = p.colOut[0]; portalOutG[i] = p.colOut[1]; portalOutB[i] = p.colOut[2];
+      portalInR[i]  = p.colIn[0];  portalInG[i]  = p.colIn[1];  portalInB[i]  = p.colIn[2];
+      portalRush[i] = rush;
+    }
+  }
+  const travelVel = new Float64Array(N), travelDepth = new Float64Array(N);
+  { let depth = 0;
+    for (let i = 0; i < N; i++) {
+      const prog = F.sectionProgress[i];
+      let v = 0.42 * W.wIntro[i] + 0.62 * W.wVerse[i] + (0.70 + 1.10 * prog) * W.wBuild[i] + 1.35 * W.wDrop[i] + 0.62 * W.wBreak[i] + 0.42 * W.wOutro[i];
+      // Keep inhale slowdown early, then release it as the portal approach surges forward
+      const inhHold = inhale[i] * (1.0 - 0.85 * portalRush[i]);
+      v *= 1.0 - 0.72 * inhHold;
+      v += 1.60 * explode[i];
+      v += 2.30 * portalRush[i];
+      v += (0.35 + 1.25 * W.wDrop[i]) * F.kick[i];
+      v = Math.max(v, 0.05);
+      travelVel[i] = v; depth += v / AFPS; travelDepth[i] = depth;
+    } }
   // ---- Stage 2: beat-stepped lotus rotation: +20 degrees per beat, smoothstep ratchet over the first 45% of each beat ----
   const lotusRot = new Float64Array(N);
   const STEP = 20 * Math.PI / 180;
@@ -755,7 +905,7 @@ export function buildScene(data) {
   const verseSpin = new Float64Array(N);
   { let a = 0; const rate = 25 * Math.PI / 180;   // stage 2f: 2.5x the previous 10 deg/s, same direction and easing
     for (let i = 0; i < N; i++) { a += rate * W.wVerse[i] / AFPS; verseSpin[i] = a; } }
-  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin, colourSwaps };
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin, colourSwaps, portals, portalGlow, portalRad, portalFlash, portalNext, portalOutR, portalOutG, portalOutB, portalInR, portalInG, portalInB };
 }
 
 // Bend path: vanishing-point offset in units of the short screen side (+x = screen right, +y = screen up).
@@ -931,6 +1081,12 @@ export function makeDriver(data, scene) {
       bendX: scene.bend ? lerp(scene.bend.x, x) : 0,
       bendY: scene.bend ? lerp(scene.bend.y, x) : 0,
       verseSpin: scene.verseSpin ? lerp(scene.verseSpin, x) : 0,
+      portalGlow: scene.portalGlow ? lerp(scene.portalGlow, x) : 0,
+      portalRad: scene.portalRad ? lerp(scene.portalRad, x) : 0,
+      portalFlash: scene.portalFlash ? lerp(scene.portalFlash, x) : 0,
+      portalNext: scene.portalNext ? lerp(scene.portalNext, x) : 0,
+      portalOut: scene.portalOutR ? [scene.portalOutR[i], scene.portalOutG[i], scene.portalOutB[i]] : [0, 0, 0],
+      portalIn: scene.portalInR ? [scene.portalInR[i], scene.portalInG[i], scene.portalInB[i]] : [0, 0, 0],
     };
     return { beat: [F.barIndex[i], 0], bs };
   };

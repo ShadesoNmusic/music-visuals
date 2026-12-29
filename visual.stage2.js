@@ -25,6 +25,9 @@ uniform float uBsK;   /* stage 2b: verse CCW spin angle (radians, screen CCW) */
 uniform float uBsL;   /* stage 2d: camera roll / banking into turns (radians) */
 uniform int uBsIters;  /* adaptive tube-solve iteration limit */
 uniform vec4 uBsKey;   /* key light and half vector, computed once per frame */
+uniform vec4 uBsP0;    /* stage 2g: portal (glow, radius, flash, nextBlend) */
+uniform vec4 uBsP1;    /* stage 2g: portal outgoing blended colour (r,g,b,0) */
+uniform vec4 uBsP2;    /* stage 2g: portal incoming blended colour (r,g,b,kickPulse) */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -1134,8 +1137,9 @@ vec3 burningSky(){
   // ---- pre-drop inhale: dim outer field, tight glowing ember pinpoint in centre ------------------------------
   col *= 1.0 - 0.82*inhale*smoothstep(0.08, 0.50, r);
   float pin = exp(-pow(r/(0.045 - 0.018*inhale), 2.0));
-  col += vec3(1.0, 0.48, 0.12)*pin*inhale*1.4;
-  col += vec3(0.9, 0.30, 0.08)*exp(-pow(r/0.13, 2.0))*inhale*0.25;
+  float pTake = 1.0 - clamp(uBsP0.x, 0., 1.);
+  col += vec3(1.0, 0.48, 0.12)*pin*inhale*1.4*pTake;
+  col += vec3(0.9, 0.30, 0.08)*exp(-pow(r/0.13, 2.0))*inhale*0.25*pTake;
 
   // ---- drop explosion: outward blast ring right on the drop downbeat ---------------------------------------
   float exR = 0.05 + 0.95*(1. - explode);
@@ -1261,6 +1265,58 @@ vec3 burningSky(){
     col = mix(vec3(lum), col, 0.35 + 0.65*detail);
     col *= mix(1.0, detail, 0.35);
     col *= dim*pin;
+  }
+  // ---- stage 2g: portal hole transition (analytic radial glow, approach, pass-through) ----
+  if (uBsP0.x > 1e-4 || uBsP0.z > 1e-4) {
+    float pGlow = clamp(uBsP0.x, 0., 1.);
+    float pRad  = max(uBsP0.y, 0.004);
+    float pFl   = clamp(uBsP0.z, 0., 1.);
+    float pNext = clamp(uBsP0.w, 0., 1.);
+    vec3 pOut   = uBsP1.rgb;
+    vec3 pIn    = uBsP2.rgb;
+    float pKick = uBsP2.w;
+    float rp = length(tubeP);
+    float pAng = atan(tubeP.y, tubeP.x);
+
+    // Swirling tunnel depth inside the glowing opening
+    float swirl = 0.5 + 0.5*sin(6.0*pAng + 10.0*log(max(rp, 0.015)) - gTravel*3.6);
+    float ringTex = 0.72 + 0.28*swirl;
+
+    // Outgoing blend in outer halo; incoming blend bleeding into the core during final beats
+    float coreMix = clamp(pNext * (1.0 - smoothstep(0.0, pRad*1.25, rp)) + pNext*pNext*0.55, 0., 1.);
+    vec3 pCol = mix(pOut, pIn, coreMix);
+
+    // Analytic disc + bright portal rim + soft radial bloom (no post-blur)
+    float disc = 1.0 - smoothstep(pRad*0.55, pRad*1.06, rp);
+    float haloW = max(min(pRad, 0.40)*0.80, 0.055);
+    float halo = exp(-rp / haloW) * (0.40 + 0.60*pGlow);
+    float rimGlow = exp(-pow((rp - pRad*0.90)/max(min(pRad, 0.50)*0.22, 0.024), 2.0));
+
+    // Gentle kick pulse on the glow
+    float kP = 1.0 + 0.24*pKick;
+
+    // Portal interior: vivid saturated colour with bright core; becomes translucent as you pass through
+    // so the incoming tunnel's dark seams and metallic facets emerge sharply inside the glowing rim
+    float innerCore = exp(-pow(rp / max(min(pRad, 0.36)*0.55, 0.02), 2.0));
+    float openThru = smoothstep(0.55, 0.98, pRad);
+    vec3 pBody = pCol * (0.75 + 0.85*innerCore) * ringTex * kP;
+    pBody += mix(pCol, vec3(1.0), 0.30) * innerCore * innerCore * 0.45 * pGlow;
+
+    // Before pass-through: opaque glowing portal disc at the far end; at pass-through: opens up into the new tunnel
+    float discOpacity = mix(0.90, 0.26, openThru);
+    float discA = clamp(disc * pGlow * discOpacity, 0., 0.90);
+    col = mix(col, pBody, discA);
+    // Keep outer bloom and glowing portal rim strong and saturated
+    col += pCol * (halo * 0.38 * (1.0 - 0.55*openThru) + rimGlow * 0.65) * pGlow * kP;
+
+    // Pass-through flash right on the boundary: multiplicative lift + radial saturated core glow
+    // (preserves tunnel seams & contrast so frames never go flat or white-clipped)
+    if (pFl > 1e-4) {
+      float flCore = exp(-rp / 0.32);
+      float flRing = exp(-pow((rp - (0.18 + 0.55*(1.0 - pFl))) / 0.14, 2.0));
+      col *= 1.0 + pFl * (0.85 + 0.70*flCore);
+      col += mix(pIn, vec3(1.0), 0.22) * pFl * (0.42*flCore + 0.32*flRing) * (0.80 + 0.20*swirl);
+    }
   }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
@@ -1425,7 +1481,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1456,6 +1512,9 @@ export function start(canvas){
       gl.uniform1f(BU.uBsI, bs.lotusRot||0);
       gl.uniform2f(BU.uBsJ, bs.bendX||0, bs.bendY||0);
       gl.uniform1f(BU.uBsK, bs.verseSpin||0);
+      gl.uniform4f(BU.uBsP0, bs.portalGlow||0, bs.portalRad||0, bs.portalFlash||0, bs.portalNext||0);
+      const po = bs.portalOut || [0,0,0]; gl.uniform4f(BU.uBsP1, po[0], po[1], po[2], 0);
+      const pi = bs.portalIn  || [0,0,0]; gl.uniform4f(BU.uBsP2, pi[0], pi[1], pi[2], bs.kick||0);
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
         let acc = 0, wsum = 0;
