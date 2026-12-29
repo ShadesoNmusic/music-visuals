@@ -30,6 +30,7 @@ uniform vec4 uBsP1;    /* stage 2g2: rim colour (r,g,b) and next wIO */
 uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
 uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
 uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, 0) */
+uniform vec4 uBsN;     /* stage 3a pass 6: (chromeVar, nextChromeVar, remT, ringsOn) */
 float gTravel = 0.;
 float gChromeTravel = 0.;   // pass 5: chrome-only travel, floored at the reference speed
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
@@ -1184,42 +1185,75 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
   return col * dimScale;
 }
 
-// ---- Stage 3a pass 2: pitch-black chrome block tunnel, small intense lights, wide coloured spill ----
+// ---- Stage 3a pass 6: chrome block tunnel — 5 variants, analytic banding-free sides, 1.667R dots, 2.333R moving lights ----
 float cbHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
-const float CB_LIT = 0.974;          // pass 2 base; pass 3 biases by depth
-// pass 3: lights rarer near the camera (small log depth), more frequent mid-to-far
-float cbLitThr(float lz) {
+float cbLitThr(float lz, int vIdx) {
   float d = smoothstep(0.15, 2.6, lz);
-  return mix(0.9975, 0.9500, d);
+  if (vIdx == 1) return mix(0.9960, 0.9400, d);      // blue/white fine + spirals
+  if (vIdx == 2) return mix(0.9940, 0.9380, d);      // magenta/teal chunky + kick rings
+  if (vIdx == 3) return mix(0.9955, 0.9450, d);      // amber/white slabs + deep relief
+  if (vIdx == 4) return mix(0.9960, 0.9420, d);      // green/cyan tiles + spirals
+  return mix(0.9975, 0.9500, d);                     // 0: red/cyan classic
 }
 
-vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt, float cbThr) {
+vec3 cbVariantTint(int vIdx, float hc) {
+  if (vIdx == 1) { // blue / white
+    if (hc < 0.48) return vec3(0.10, 0.46, 1.00);
+    if (hc < 0.82) return vec3(0.86, 0.94, 1.00);
+    return vec3(0.24, 0.78, 1.00);
+  }
+  if (vIdx == 2) { // magenta / teal
+    if (hc < 0.46) return vec3(1.00, 0.08, 0.62);
+    if (hc < 0.86) return vec3(0.02, 0.92, 0.78);
+    return vec3(0.96, 0.86, 1.00);
+  }
+  if (vIdx == 3) { // amber / white
+    if (hc < 0.56) return vec3(1.00, 0.58, 0.06);
+    if (hc < 0.88) return vec3(1.00, 0.94, 0.84);
+    return vec3(1.00, 0.30, 0.04);
+  }
+  if (vIdx == 4) { // green / cyan
+    if (hc < 0.50) return vec3(0.06, 0.96, 0.38);
+    if (hc < 0.86) return vec3(0.02, 0.86, 1.00);
+    return vec3(0.86, 1.00, 0.94);
+  }
+  // 0: red / cyan (classic)
+  if (hc < 0.36) return vec3(1.00, 0.05, 0.08);
+  if (hc < 0.68) return vec3(0.02, 0.82, 1.00);
+  if (hc < 0.84) return vec3(0.90, 0.94, 1.00);
+  return vec3(0.10, 0.30, 1.00);
+}
+
+bool cbIsPatternLit(vec2 id, float cbThr, int vIdx, float kick) {
   float hl = cbHash(id + vec2(19.31, 7.13));
-  if (hl > cbThr) {
+  if (vIdx == 1) { // spiral strips
+    float sp = mod(id.x + id.y * 2.0, 14.0);
+    if (sp < 1.0 && hl > 0.72) return true;
+    return hl > cbThr;
+  }
+  if (vIdx == 2) { // rings that pulse on kicks
+    float rg = mod(id.y, 6.0);
+    if (rg < 0.5 && hl > mix(0.76, 0.48, kick)) return true;
+    return hl > cbThr;
+  }
+  if (vIdx == 4) { // double spiral strips + scatter
+    float sp1 = mod(id.x - id.y * 2.0 + 1024.0, 17.0);
+    if (sp1 < 1.0 && hl > 0.74) return true;
+    return hl > cbThr;
+  }
+  return hl > cbThr;
+}
+
+vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt, float cbThr, int vIdx) {
+  if (cbIsPatternLit(id, cbThr, vIdx, kick)) {
     float hc = cbHash(id * 2.17 + vec2(41.7, 13.9));
-    vec3 lc;
-    float pulse;
-    if (hc < 0.34) {
-      lc = vec3(1.00, 0.05, 0.08);              // red
-      pulse = 1.00 + 0.45 * kick;
-    } else if (hc < 0.64) {
-      lc = vec3(0.02, 0.82, 1.00);              // cyan
-      pulse = 1.00 + 0.45 * snare + 0.20 * kick;
-    } else if (hc < 0.80) {
-      lc = vec3(0.90, 0.94, 1.00);              // white
-      pulse = 0.95 + 0.35 * hat + 0.25 * kick;
-    } else if (hc < 0.94) {
-      lc = vec3(0.10, 0.28, 1.00);              // blue
-      pulse = 1.00 + 0.45 * snare;
-    } else {
-      lc = vec3(1.00, 0.45, 0.05);              // rare orange
-      pulse = 1.00 + 0.40 * kick;
-    }
+    vec3 lc = cbVariantTint(vIdx, hc);
+    float pulse = 1.0 + 0.42 * kick + 0.25 * snare;
+    if (vIdx == 2 && mod(id.y, 6.0) < 0.5) pulse = 0.85 + 0.95 * kick;
     return lc * pulse;
   }
-  // Hat-driven small white flickers
   if (hat > 0.18) {
     float tf = floor(tt * 16.0);
     float hf = cbHash(id + vec2(tf * 3.7, tf * 7.1));
@@ -1230,164 +1264,131 @@ vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt, float cbT
 
 vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                         float bendL, float bendMag, vec2 bendDir,
-                        float tension, float inhale, float explode, float dimScale) {
+                        float tension, float inhale, float explode, float dimScale, float varF) {
+  int vIdx = int(floor(varF + 0.5));
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z;
-  float ta = atan(uvBase.y, uvBase.x);
-  const float NCOL = 30.0;
-  float aCoord = (ta / TAU + 0.5) * NCOL;
-  float zCoord = lzE * 5.2 + gChromeTravel * 2.45;
 
-  // 8-step front-to-back 2.5D extrusion: deep relief, tall protrusions and deep recesses
+  // Variant geometry: block density, aspect ratio, relief depth, slow roll
+  float NCOL = 30.0;
+  float ZSCALE = 5.2;
+  vec2 cellHalf = vec2(0.40, 0.36);
+  float reliefK = 1.16;
+  float rollExtra = 0.0;
+  if (vIdx == 1) { NCOL = 42.0; ZSCALE = 7.0; cellHalf = vec2(0.39, 0.35); reliefK = 1.06; }       // fine small blocks
+  else if (vIdx == 2) { NCOL = 20.0; ZSCALE = 3.8; cellHalf = vec2(0.41, 0.37); reliefK = 1.32; }  // chunky tall blocks
+  else if (vIdx == 3) { NCOL = 16.0; ZSCALE = 6.6; cellHalf = vec2(0.44, 0.32); reliefK = 1.48; rollExtra = t * 0.18; } // horizontal slabs + stronger relief + slow roll
+  else if (vIdx == 4) { NCOL = 34.0; ZSCALE = 5.6; cellHalf = vec2(0.40, 0.38); reliefK = 1.22; }  // square tiles
+
+  float ta = atan(uvBase.y, uvBase.x) + rollExtra;
+  float travelLog = gChromeTravel * (2.45 / 5.2);   // physical d(log r)/dt, identical across all variants
+  float aCoord = mod((ta / TAU + 0.5) * NCOL, NCOL);
+  float zCoord = (lzE + travelLog) * ZSCALE;
+  float litThr = cbLitThr(lzE, vIdx);
+
+  // 8-step front-to-back 2.5D extrusion to locate the occluding block ID + height
   bool hit = false;
-  bool isSide = false;
   vec2 hitId = vec2(0.0);
-  vec2 hitF = vec2(0.0);
   float hitH = 0.0;
-  float prevHTest = 0.97;
-  float prevZOff = -1.16 * 0.97;
-  float hitStep = 0.0;
 
   for (int s = 0; s < 8; s++) {
     float fs = float(s);
-    float hTest = 0.97 - fs * 0.125;            // 0.97 .. 0.095
-    float zOff = -1.16 * hTest;                 // pass 5: a bit more parallax
+    float hTest = 0.97 - fs * 0.125;
+    float zOff = -reliefK * hTest;
     vec2 gPos = vec2(aCoord, zCoord + zOff);
     vec2 cid = floor(gPos);
-    cid.x = mod(cid.x, NCOL);
+    cid.x = mod(cid.x + NCOL, NCOL);
     vec2 cf = fract(gPos) - 0.5;
     float h = cbHash(cid + vec2(3.17, 11.41));
-    float isLit = step(cbLitThr(lzE), cbHash(cid + vec2(19.31, 7.13)));
-    // height distribution: ~22% deep recesses, rest spread from low to tall, squared for variance
+    float isLit = cbIsPatternLit(cid, litThr, vIdx, kick) ? 1.0 : 0.0;
     float hh = clamp((h - 0.22) / 0.78, 0.0, 1.0);
     hh = 0.10 + 0.90 * hh * hh * (3.0 - 2.0 * hh) * (0.55 + 0.45 * hh);
     if (h < 0.22 && isLit < 0.5) hh = 0.02;
-    hh = max(hh, 0.55 * isLit);                 // lights sit on protruding blocks
+    hh = max(hh, 0.55 * isLit);
     float hEff = clamp(hh + 0.04 * kick * hh, 0.02, 0.99);
-    if (hEff >= hTest && abs(cf.x) < 0.40 && abs(cf.y) < 0.36) {
+    if (hEff >= hTest && abs(cf.x) < cellHalf.x && abs(cf.y) < cellHalf.y) {
       hit = true;
       hitId = cid;
-      hitF = cf;
       hitH = hEff;
-      // side wall = this hit is below the block's own top (layer terraces otherwise read as stripes)
-      isSide = (hEff - hTest) > 0.07;
-      hitStep = fs;
       break;
     }
-    prevHTest = hTest;
-    prevZOff = zOff;
-  }
-
-  // pass 3: linear refine between the last two relief steps so side walls are continuous (no terrace bands)
-  float sideV = 0.0;
-  if (hit && isSide && hitStep > 0.5) {
-    float zCur = -1.16 * (0.97 - hitStep * 0.125);
-    vec2 fPrev = fract(vec2(aCoord, zCoord + prevZOff)) - 0.5;
-    vec2 fCur = fract(vec2(aCoord, zCoord + zCur)) - 0.5;
-    float dPrev = max(abs(fPrev.x) - 0.40, abs(fPrev.y) - 0.36);
-    float dCur = max(abs(fCur.x) - 0.40, abs(fCur.y) - 0.36);
-    float alpha;
-    if (dPrev > 0.0 && dCur <= 0.0 && dPrev - dCur > 1e-5) alpha = clamp(dPrev / (dPrev - dCur), 0.0, 1.0);
-    else alpha = clamp((prevHTest - hitH) / 0.125, 0.0, 1.0);
-    float zRef = mix(prevZOff, zCur, alpha);
-    vec2 gRef = vec2(aCoord, zCoord + zRef);
-    vec2 idRef = floor(gRef);
-    idRef.x = mod(idRef.x, NCOL);
-    if (abs(idRef.x - hitId.x) < 0.5 && abs(idRef.y - hitId.y) < 0.5) hitF = fract(gRef) - 0.5;
-    sideV = alpha;
   }
 
   vec3 col = vec3(0.002, 0.0025, 0.0035);       // pitch-black wall gaps
   if (hit) {
-    vec3 selfLight = cbLightCol(hitId, kick, snare, hat, t, cbLitThr(lzE));
-    float bx = 0.40 - abs(hitF.x);
-    float by = 0.36 - abs(hitF.y);
-    float edgeDist = min(bx, by);
-    // crisp bevel band just inside the block edge
-    vec2 nxy = vec2(sign(hitF.x) * smoothstep(0.26, 0.40, abs(hitF.x)),
-                    sign(hitF.y) * smoothstep(0.22, 0.36, abs(hitF.y)));
-    // pass 4: classify the side from the block's own top footprint (analytic, independent of the relief step).
-    // The top sits at depth offset -1.05*hitH. A hit that lands inside that footprint is the top face;
-    // a hit outside it is a side wall, and the side is the top edge the pixel lies beyond.
-    // local position of this pixel in the hit block's own top footprint (origin = block centre),
-    // so a side whose top has shifted into the neighbouring depth cell is still measured against its own block
-    vec2 topPos = vec2(aCoord, zCoord - 1.16 * hitH);
+    // Pass 6: 100% analytic geometry from hitId + hitH — zero dependence on the discrete relief step!
+    vec2 topPos = vec2(aCoord, zCoord - reliefK * hitH);
     float dxA = topPos.x - hitId.x;
-    dxA -= NCOL * floor(dxA / NCOL + 0.5);          // wrap angular difference to [-NCOL/2, NCOL/2]
+    dxA -= NCOL * floor(dxA / NCOL + 0.5);
     vec2 fTop = vec2(dxA, topPos.y - hitId.y) - 0.5;
-    bool sameTop = abs(fTop.x) < 0.5 && abs(fTop.y) < 0.5;
-    float ox = abs(fTop.x) - 0.40;
-    float oy = abs(fTop.y) - 0.36;
-    bool onTop = sameTop && ox < 0.0 && oy < 0.0;
-    bool sideGeom = hit && !onTop;
-    // keep pass 3's step classification for which pixels are darkened as sides, so overall brightness stays put
-    if (sideGeom) {
-      // analytic side-face normal: outward across the top edge this side belongs to.
-      // angular edge -> normal around the tube; depth edge -> normal along the tunnel. Constant per side.
+    float ox = abs(fTop.x) - cellHalf.x;
+    float oy = abs(fTop.y) - cellHalf.y;
+    bool onTop = (ox < 0.0 && oy < 0.0);
+    bool isSide = !onTop;
+
+    // Continuous local surface coordinate on the block (top or clamped onto the exact side wall)
+    vec2 hitF = clamp(fTop, -cellHalf, cellHalf);
+    float bx = cellHalf.x - abs(hitF.x);
+    float by = cellHalf.y - abs(hitF.y);
+    float edgeDist = min(bx, by);
+    float outside = max(max(ox, oy), 0.0);
+
+    vec3 selfLight = cbLightCol(hitId, kick, snare, hat, t, litThr, vIdx);
+    vec2 nxy = vec2(sign(hitF.x) * smoothstep(cellHalf.x * 0.65, cellHalf.x, abs(hitF.x)),
+                    sign(hitF.y) * smoothstep(cellHalf.y * 0.62, cellHalf.y, abs(hitF.y)));
+    if (isSide) {
       vec2 nSide = ox > oy ? vec2(sign(fTop.x), 0.0) : vec2(0.0, sign(fTop.y));
       nxy = nSide * 0.85;
     }
-    float bev = (1.0 - smoothstep(0.012, 0.060, edgeDist)) * (isSide ? 0.15 : 1.0);
-    vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.40 : 1.0));
+    float bev = (1.0 - smoothstep(0.012, 0.058, edgeDist)) * (isSide ? 0.12 : 1.0);
+    vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.38 : 1.0));
 
-    // base albedo ~0.04-0.08, darker on side faces and in recesses; no ambient lift
     float hShade = 0.55 + 0.45 * hitH;
-    vec3 albedo = (isSide ? vec3(0.030, 0.033, 0.040) : vec3(0.055, 0.060, 0.072)) * hShade;
-
-    // faint key specular so chrome reads only where it catches light
+    vec3 albedo = (isSide ? vec3(0.028, 0.031, 0.038) : vec3(0.055, 0.060, 0.072)) * hShade;
     vec3 Hk = uBsKey.xyz;
     float keySpec = pow(max(dot(Nm, Hk), 0.0), 40.0) * (isSide ? 0.10 : 0.22);
     col = albedo * 0.10 + vec3(0.70, 0.76, 0.86) * keySpec * 0.35;
 
-    // accumulate coloured light from a 9x7 neighbour window (radius ~4 blocks), early-out on unlit cells
-    vec3 irr = vec3(0.0);        // diffuse irradiance
-    vec3 specC = vec3(0.0);      // coloured chrome reflection
+    // 9x7 neighbour light accumulation using continuous hitF (no step jump -> zero side bands)
+    vec3 irr = vec3(0.0);
+    vec3 specC = vec3(0.0);
     float bevelLit = 0.0;
     for (int dy = -3; dy <= 3; dy++) {
       for (int dx = -4; dx <= 4; dx++) {
         vec2 nid = vec2(mod(hitId.x + float(dx) + NCOL, NCOL), hitId.y + float(dy));
-        float lh = cbHash(nid + vec2(19.31, 7.13));
-        bool cand = lh > cbLitThr(lzE);
+        bool cand = cbIsPatternLit(nid, litThr, vIdx, kick);
         if (!cand && hat > 0.18) {
           float tf = floor(t * 16.0);
           cand = cbHash(nid + vec2(tf * 3.7, tf * 7.1)) > 0.975;
         }
         if (!cand) continue;
-        vec3 lc = cbLightCol(nid, kick, snare, hat, t, cbLitThr(lzE));
+        vec3 lc = cbLightCol(nid, kick, snare, hat, t, litThr, vIdx);
         if (dot(lc, vec3(1.0)) < 0.01) continue;
-        // offset from this pixel's position inside its cell to the neighbour light centre
-        vec2 off = vec2(float(dx), float(dy)) - hitF * vec2(1.0, 1.0);
+        vec2 off = vec2(float(dx), float(dy)) - hitF;
         float d2 = dot(off * vec2(1.0, 1.05), off * vec2(1.0, 1.05));
-        // inverse-square falloff, windowed to zero at ~4.5 blocks
         float fall = 1.0 / (1.0 + 0.32 * d2);
         fall *= 1.0 - smoothstep(14.0, 22.0, d2);
         vec3 Ldir = normalize(vec3(off, 0.55 + 0.35 * (1.0 - hitH)));
         float ndl = max(dot(Nm, Ldir), 0.0);
         vec3 Hn = normalize(Ldir + vec3(0.0, 0.0, 1.0));
         float sp = pow(max(dot(Nm, Hn), 0.0), 24.0);
-        float sideK = isSide ? 0.55 : 1.0;
-        // white lights: clamp their diffuse spill so nearby chrome stays dark chrome, not grey
+        float sideK = isSide ? 0.52 : 1.0;
         float wht = smoothstep(0.55, 0.85, min(lc.r, min(lc.g, lc.b)) / max(max(lc.r, max(lc.g, lc.b)), 1e-3));
         float diffK = mix(1.0, 0.30, wht);
         irr += lc * fall * (0.22 + 0.78 * ndl) * sideK * diffK;
-        specC += lc * fall * sp * (isSide ? 1.1 : 2.2);
+        specC += lc * fall * sp * (isSide ? 1.05 : 2.2);
         bevelLit += dot(lc, vec3(0.333)) * fall;
       }
     }
     float flare = 1.0 + 1.6 * kick + 0.5 * snare;
-    // coloured pools on the chrome faces
     col += albedo * irr * 24.0;
-    col += irr * 0.09 * (isSide ? 0.55 : 1.0);
-    // chrome reflections of the light colours, flaring on kicks (more spec, less diffuse)
+    col += irr * 0.09 * (isSide ? 0.52 : 1.0);
     col += specC * 0.85 * flare;
-    // crisp bevel edges catch the coloured light
     vec3 bevTint = irr / max(dot(irr, vec3(0.333)) * 3.0, 1e-3);
-    col += mix(vec3(0.55, 0.60, 0.70), bevTint, 0.75) * bev * min(bevelLit * 1.6, 1.2) * (0.55 + 0.45 * flare * 0.5) * (isSide ? 0.6 : 1.0);
+    col += mix(vec3(0.55, 0.60, 0.70), bevTint, 0.75) * bev * min(bevelLit * 1.6, 1.2) * (0.55 + 0.45 * flare * 0.5) * (isSide ? 0.5 : 1.0);
 
-    if (dot(selfLight, vec3(1.0)) > 0.01) {
-      // small intense emissive core inside the block: near-white centre, saturated colour at edge
-      vec2 q = hitF / vec2(0.40, 0.36);
+    if (dot(selfLight, vec3(1.0)) > 0.01 && !isSide) {
+      vec2 q = hitF / cellHalf;
       float dc = length(q);
-      // occasional larger cores only near the camera
       float big = step(0.72, cbHash(hitId + vec2(5.7, 2.3))) * (1.0 - smoothstep(0.2, 1.1, lzE));
       float cs = mix(0.62, 1.15, big);
       float core = 1.0 - smoothstep(0.13 * cs, 0.24 * cs, dc);
@@ -1398,14 +1399,11 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
       col = mix(body, lamp, max(core, halo * 0.85));
       col += selfLight * bev * 0.25;
     }
-    // dark seam between blocks (front faces only; side faces stay solid, no layer banding)
     if (!isSide) col *= smoothstep(0.0, 0.012, edgeDist);
     else {
-      // pass 5: continuous bevel profile across the side, independent of the relief steps
-      float outside = max(max(ox, oy), 0.0);
-      float bevelU = smoothstep(0.0, 0.20, outside);
+      float bevelU = smoothstep(0.0, 0.22, outside);
       bevelU = bevelU * bevelU * (3.0 - 2.0 * bevelU);
-      col *= mix(0.58, 0.34, bevelU);
+      col *= mix(0.56, 0.30, bevelU);
     }
   }
 
@@ -1417,74 +1415,90 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   }
 
   col *= 1.0 - 0.55 * inhale;
-  // soft knee on chrome so lit faces stay dark coloured metal instead of pale tiles; light cores stay intense
   {
     float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
     float knee = 1.0 / (1.0 + 1.35 * max(lum - 0.16, 0.0));
-    knee = mix(knee, 1.0, smoothstep(0.50, 0.78, lum));   // keep small light cores intense
+    knee = mix(knee, 1.0, smoothstep(0.50, 0.78, lum));
     col *= knee;
   }
 
-  // faint warm orange point light off-axis, upper-left, for depth
-  {
-    vec2 op = scrP - vec2(-0.34, 0.40) * shortSide;
-    float og = exp(-dot(op, op) * 9.0);
-    col += vec3(1.00, 0.46, 0.10) * og * 0.055;
-  }
-
-  // ---- pass 4: star-field layer on a virtual cylinder outside the walls ----
-  // Shadow: tunnel 3 m wide (R = 1.5 m), dots 1 m outside the walls -> R_outer = 2.5 m = 1.667 R
+  // ---- pass 6: gap layers (no static haze or screen-fixed orange light) ----
+  // 1) Outer coloured light sources at R_lights = 3.5 m / 1.5 m = 2.3333 R (2 m outside the walls)
+  // 2) Star-field dot layer at R_outer = 2.5 m / 1.5 m = 1.667 R (1 m outside the walls)
   {
     float gapMask = hit ? (1.0 - smoothstep(0.03, 0.14, hitH)) : 1.0;
     if (gapMask > 0.002) {
-      const float R_OUT = 1.667;
-      float zOut = tubeZ * R_OUT;                       // same view ray, outer cylinder
-      float lzOut = log(max(zOut, 1e-3));
-      float taO = atan(uvBase.y, uvBase.x);             // same bent centreline + banking + spin as the walls
-      const float SA = 46.0;                            // angular cells
-      const float SZ = 7.5;                             // depth cells per log unit
-      vec2 sp = vec2((taO / TAU + 0.5) * SA, lzOut * SZ + gChromeTravel * (2.45 * SZ / 5.2));
-      vec2 sid = floor(sp);
-      sid.x = mod(sid.x, SA);
-      float hs = cbHash(sid + vec2(11.3, 27.9));
-      // density rises with depth so points converge toward the centre
-      // pass 5: more numerous, especially at mid-depth
-      float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
-      float dens = mix(0.62, 0.30, smoothstep(0.2, 3.0, lzOut)) - 0.16 * midD;
-      if (hs > dens) {
-        vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
-        vec2 d = fract(sp) - jit;
-        // screen-space size: distance in pixels
-        vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
-        vec2 dpx = d / max(fw, vec2(1e-5));
-        float rpx = length(dpx);
-        float core = 1.0 - smoothstep(0.55, 1.45, rpx);  // ~1-2 px core, anti-aliased
-        float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22; // tiny glow, <= 3 px, no haze
-        float hc = cbHash(sid + vec2(17.1, 5.5));
-        vec3 tint = hc < 0.30 ? vec3(0.70, 0.92, 1.00) : hc < 0.52 ? vec3(1.00, 0.78, 0.80) : hc < 0.72 ? vec3(0.78, 0.82, 1.00) : vec3(1.00);
-        float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
-        float bri = (3.15 + 0.90 * kick) * tw;   // pass 5: ~2.5x brighter
-        // keep the deep centre black: fade the star layer out toward the pinpoint
-        float rpS = length(tubeP);
-        float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
-        // clip to the tunnel: the black surround outside the block field gets no dots
-        // tunnel mask in screen space: keep dots in the block field, fade the black frame corners
-        // elliptical screen mask: the black surround and frame corners outside the block field get no dots
-        // scrP = (frag - 0.5*res) / res.y, so portrait edges are x=+/-0.281, y=+/-0.5
-        vec2 q = scrP / vec2(0.5 * res.x / res.y, 0.5);
-        float corner = smoothstep(0.62, 0.86, abs(q.x)) * smoothstep(0.62, 0.88, abs(q.y));
-        float outer = smoothstep(0.86, 1.00, max(abs(q.x), abs(q.y)));
-        float tunnelMask = (1.0 - corner) * (1.0 - outer);
-        tunnelMask *= smoothstep(0.08, 0.18, length(tubeP) / max(shortSide, 1e-3));
-        col += tint * (core + halo) * bri * gapMask * starFade * tunnelMask;
+      float rpS = length(tubeP);
+      float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
+      // Tight corner + elliptical screen mask so zero dots or lights leak into the black corners
+      vec2 qm = scrP / vec2(0.5 * res.x / res.y, 0.5);
+      float corner = smoothstep(0.46, 0.64, abs(qm.x)) * smoothstep(0.52, 0.72, abs(qm.y));
+      float ell = smoothstep(0.84, 0.98, length(qm));
+      float tunnelMask = (1.0 - corner) * (1.0 - ell);
+      tunnelMask *= smoothstep(0.08, 0.18, rpS / max(shortSide, 1e-3));
+
+      // Layer 1 (farther): spread-out coloured lights at R_lights = 2.3333 R, moving at pattern speed
+      {
+        const float R_LIGHTS = 2.3333;
+        float zL = tubeZ * R_LIGHTS;
+        float lzL = log(max(zL, 1e-3));
+        const float LA = 14.0;
+        const float LZ = 2.6;
+        vec2 lp = vec2(mod((ta / TAU + 0.5) * LA, LA), (lzL + travelLog) * LZ);
+        vec2 lid = floor(lp);
+        lid.x = mod(lid.x, LA);
+        float hl = cbHash(lid + vec2(31.7, 19.3));
+        if (hl > 0.68) {
+          vec2 jit = vec2(cbHash(lid + vec2(5.1, 13.7)), cbHash(lid + vec2(17.9, 2.3))) * 0.36 + 0.32;
+          vec2 dl = fract(lp) - jit;
+          float rl = length(dl);
+          // Compact soft-edged glow reaching exact zero at r = 0.32 (no cell-edge seam, no full-screen fog)
+          float glowL = smoothstep(0.32, 0.0, rl);
+          glowL = glowL * glowL;
+          float coreL = smoothstep(0.11, 0.0, rl);
+          float hcl = cbHash(lid + vec2(23.1, 9.7));
+          vec3 lcol = cbVariantTint(vIdx, hcl);
+          float pulseL = 0.42 + 0.22 * kick + 0.12 * snare;
+          float depthFade = smoothstep(0.055 * shortSide, 0.16 * shortSide, rpS) * exp(-0.42 * max(lzE - 1.1, 0.0));
+          col += lcol * (glowL * 0.58 + coreL * 0.65) * pulseL * gapMask * depthFade * tunnelMask;
+        }
+      }
+
+      // Layer 2 (closer): bright tiny dots at R_outer = 1.667 R
+      {
+        const float R_OUT = 1.667;
+        float zOut = tubeZ * R_OUT;
+        float lzOut = log(max(zOut, 1e-3));
+        const float SA = 46.0;
+        const float SZ = 7.5;
+        vec2 sp = vec2(mod((ta / TAU + 0.5) * SA, SA), (lzOut + travelLog) * SZ);
+        vec2 sid = floor(sp);
+        sid.x = mod(sid.x, SA);
+        float hs = cbHash(sid + vec2(11.3, 27.9));
+        float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
+        float dens = mix(0.62, 0.30, smoothstep(0.2, 3.0, lzOut)) - 0.16 * midD;
+        if (hs > dens) {
+          vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
+          vec2 d = fract(sp) - jit;
+          vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
+          vec2 dpx = d / max(fw, vec2(1e-5));
+          float rpx = length(dpx);
+          float core = 1.0 - smoothstep(0.55, 1.45, rpx);
+          float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22;
+          float hc = cbHash(sid + vec2(17.1, 5.5));
+          vec3 tint = mix(vec3(1.0), cbVariantTint(vIdx, hc), 0.35);
+          float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
+          float bri = (3.15 + 0.90 * kick) * tw;
+          col += tint * (core + halo) * bri * gapMask * starFade * tunnelMask;
+        }
       }
     }
   }
 
   float rp = length(tubeP);
-  float dim = exp(-0.30 * max(lzE - 1.55, 0.0));
-  float pinR = 0.025 * shortSide;
-  float pin = smoothstep(pinR * 0.40, pinR, rp);
+  float dim = exp(-0.32 * max(lzE - 1.45, 0.0));
+  float pinR = 0.042 * shortSide;
+  float pin = smoothstep(pinR * 0.45, pinR, rp);
   return col * dim * pin * dimScale;
 }
 
@@ -1571,28 +1585,38 @@ vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 
     col = mix(col, min(segCol, vec3(0.95)), mask * ringVis);
   }
 
-  // pass 5: same 30 silver/gold streaks on the ring-gate pass-through edge
-  {
-    float edgeR = bigInner;
-    float seg = (ta / TAU + 0.5) * 30.0;
-    float sidL = floor(seg);
-    float sfL = abs(fract(seg) - 0.5);
-    float halfW = 0.055;
-    float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
-    float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
-    float lenL = max(edgeR * 0.10, 7.0 * px);
-    float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - edgeR));
-    float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - edgeR));
-    float gold = mod(sidL, 2.0);
-    vec3 lineC = mix(vec3(0.86, 0.89, 0.94), vec3(1.00, 0.78, 0.32), gold);
-    float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(ta * 6.0 - t * 2.4 + sidL * 0.7));
-    float visL = smoothstep(0.20, 0.42, uGate) * smoothstep(0.012, 0.030, edgeR) * (1.0 - smoothstep(0.92, 1.0, uGate));
-    col += lineC * angGlow * radGlow * 0.28 * shimmer * visL;
-    col = mix(col, min(lineC * (1.15 + 0.45 * shimmer), vec3(1.0)), angCore * radCore * 0.92 * visL);
-  }
-
   float pinR = 0.025 * shortSide;
   col *= smoothstep(pinR * 0.40, pinR, rp);
+  return col;
+}
+
+// ---- Stage 3a pass 6: 30 concentric alternating silver/gold rings attached to tube space ----
+// Fixed depths along the stretch before the boundary; travel at exact pattern speed (never faster).
+vec3 applyTransitionRings(vec3 col, float lzE, vec2 tubeP, float shortSide, float remT, float uProg) {
+  const float DZ = 0.048;
+  const float Z_END = 0.34;
+  float z0 = remT + Z_END - 29.0 * DZ;
+  float uIdx = (lzE - z0) / DZ;
+  float k = floor(uIdx + 0.5);
+  if (k < 0.0 || k > 29.5) return col;
+  float lzK = z0 + k * DZ;
+  float fw = max(length(vec2(dFdx(lzE), dFdy(lzE))), 1e-4);
+  float dpx = abs(lzE - lzK) / fw;
+  float casing = (1.0 - smoothstep(1.2, 3.2, dpx)) * 0.48;
+  float core = 1.0 - smoothstep(0.55, 1.38, dpx);
+  float glow = (1.0 - smoothstep(1.1, 3.6, dpx)) * 0.45;
+  float gold = mod(k, 2.0);
+  vec3 silver = vec3(0.90, 0.93, 0.98);
+  vec3 goldC = vec3(1.00, 0.80, 0.30);
+  vec3 ringC = mix(silver, goldC, gold);
+  float ang = atan(tubeP.y, tubeP.x);
+  float shimmer = 0.82 + 0.28 * (0.5 + 0.5 * cos(ang * 4.0 - t * 2.2 + k * 0.9));
+  float rp = length(tubeP);
+  float pin = smoothstep(0.032 * shortSide, 0.068 * shortSide, rp);
+  float visR = smoothstep(0.0, 0.08, uProg) * pin;
+  col *= 1.0 - casing * visR;
+  col += ringC * glow * shimmer * visR;
+  col = mix(col, min(ringC * (1.18 + 0.30 * shimmer), vec3(1.08)), core * 0.95 * visR);
   return col;
 }
 
@@ -1652,7 +1676,7 @@ vec3 burningSky(){
   vec3 col;
   bool outChrome = uBsM.x > 0.5;
   bool inChrome  = uBsM.y > 0.5;
-  // ---- stage 2g2 + 3a: expanding-hole aperture (1) or segmented ring gate (2) ----
+  // ---- stage 2g2 + 3a pass 6: expanding-hole aperture (1) or segmented ring gate (2), + 30 tube-space rings ----
   if (uBsP0.x > 1.5) {
     float pDimIn = uBsP0.z;
     float pNextT = uBsP0.w;
@@ -1662,7 +1686,7 @@ vec3 burningSky(){
     vec3 cOut = vec3(0.0);
     if (uGate < 0.28) {
       cOut = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
     }
@@ -1670,65 +1694,48 @@ vec3 burningSky(){
     float bigInner = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
     if (uGate > 0.20 && length(tubeP) < bigInner + 0.015) {
       cIn = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
     }
     col = renderRingGate(uvBase, tubeP, shortSide, uGate, cOut, cIn);
+    if (uBsN.w > 0.5) col = applyTransitionRings(col, lzE, tubeP, shortSide, uBsN.z, uGate);
   } else if (uBsP0.x > 0.5) {
     float pRad = uBsP0.y;
     float pDimIn = uBsP0.z;
     float pNextT = uBsP0.w;
     float rp = length(tubeP);
     float px = 1.0 / res.y;
-    float band = max(2.5 * px, max(pRad * 0.20, 14.0 * px)); // wide enough for the radial streaks
+    float band = 2.5 * px;
     float nwIO = uBsP1.w;
     float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
 
     if (rp < pRad - band) {
       col = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
     } else if (rp > pRad + band) {
       col = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
     } else {
       vec3 cOut = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
       vec3 cIn = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
-      float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
-      col = mix(cOut, cIn, edge);
-      // pass 5: 30 thin silver/gold radial streaks around the aperture edge (no blended rim line)
-      float rimAng = atan(tubeP.y, tubeP.x);
-      float seg = (rimAng / TAU + 0.5) * 30.0;
-      float sidL = floor(seg);
-      float sfL = abs(fract(seg) - 0.5);
-      float halfW = 0.055;                       // angular half-width in segment units
-      float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
-      float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
-      float lenL = max(pRad * 0.16, 12.0 * px);   // streaks scale with the aperture
-      float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - pRad));
-      float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - pRad));
-      float gold = mod(sidL, 2.0);
-      vec3 silver = vec3(0.86, 0.89, 0.94);
-      vec3 goldC = vec3(1.00, 0.78, 0.32);
-      vec3 lineC = mix(silver, goldC, gold);
-      float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(rimAng * 6.0 - t * 2.4 + sidL * 0.7));
-      float visL = smoothstep(0.012, 0.030, pRad);
-      col += lineC * angGlow * radGlow * 0.55 * shimmer * visL;
-      col = mix(col, min(lineC * (1.35 + 0.55 * shimmer), vec3(1.15)), angCore * radCore * visL);
+      float edge = smoothstep(pRad - 1.0 * px, pRad + 1.0 * px, rp);
+      col = mix(cIn, cOut, edge);
     }
+    if (uBsN.w > 0.5) col = applyTransitionRings(col, lzE, tubeP, shortSide, uBsN.z, uBsM.z);
   } else {
     col = outChrome
-      ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+      ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
       : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                        wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0);
   }
@@ -1885,12 +1892,13 @@ export function DEFAULT_DRIVER(t){
   return {...S, beat:[k,age]};
 }
 let DRIVER = DEFAULT_DRIVER;
-// ---- pass 5: visual sub-scenes <= 10 s, and chrome travel floored at the reference speed ----
+// ---- pass 6: visual sub-scenes <= 10 s, 5 chrome variants (no repeats), tube-space rings, chrome travel floor ----
 // Stage 1 analysis is untouched. This wraps the driver and only changes which visual look is shown.
 const REF_LOGR_MIN = 1.33;          // reference chrome min d(log radius)/dt, clip t=20-21.6
 const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
+const CHROME_VAR_NAMES = ['red-cyan', 'blue-white', 'magenta-teal', 'amber-white', 'green-cyan'];
 function wrapVisualDriver(fn) {
-  if (!fn || fn.__pass5) return fn;
+  if (!fn || fn.__pass6) return fn;
   let plan = null;
   const weightsFor = (label) => ({
     wIntro: label === 'intro' ? 1 : 0,
@@ -1909,31 +1917,39 @@ function wrapVisualDriver(fn) {
     const bpm = data.bpm || 150;
     const barDur = 4 * (60 / bpm);
     const sections = data.sections;
-    // bar boundaries from downbeats
     const bars = [];
+    const travelArr = new Float64Array(N);
     for (let i = 0; i < N; i++) {
       const q = fn(i / AFPS);
       const bs = q && q.bs;
       if (!bs) return null;
+      travelArr[i] = bs.travel || 0;
       if (bs.isDownbeat) bars.push(i / AFPS);
     }
     const scenes = [];
     const lookCounters = { verse: 0, drop: 0, breakdown: 0, buildup: 0, intro: 0, outro: 0 };
     const palNames = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
+    let chromeVarCursor = 0;
+    let lastChromeVar = -1;
+    const nextChromeVar = () => {
+      let v = chromeVarCursor % CHROME_VAR_NAMES.length;
+      if (v === lastChromeVar) v = (v + 1) % CHROME_VAR_NAMES.length;
+      chromeVarCursor++;
+      lastChromeVar = v;
+      return v;
+    };
     for (let si = 0; si < sections.length; si++) {
       const sec = sections[si];
       const t0 = sec.start, t1 = sec.end;
       const len = t1 - t0;
       const cuts = [t0];
       if (len > 10.0 + 1e-6) {
-        // prefer 4-bar chunks; use 8 bars only if that still fits in 10 s
         let chunkBars = 4;
         if (8 * barDur <= 10.0 && 4 * barDur < 3.2) chunkBars = 8;
         const target = chunkBars * barDur;
         let cursor = t0;
         while (t1 - cursor > 10.0 + 1e-6) {
           const want = cursor + target;
-          // snap to nearest bar boundary strictly inside (cursor+1.0, min(cursor+10, t1-1.0))
           let best = null;
           for (const b of bars) {
             if (b <= cursor + 1.0 || b >= t1 - 0.8) continue;
@@ -1948,7 +1964,6 @@ function wrapVisualDriver(fn) {
         }
       }
       cuts.push(t1);
-      const base = fn((t0 + t1) * 0.5).bs;
       for (let k = 0; k < cuts.length - 1; k++) {
         const a = cuts[k], b = cuts[k + 1];
         const mid = fn((a + b) * 0.5).bs;
@@ -1957,19 +1972,22 @@ function wrapVisualDriver(fn) {
         lookCounters[label] = idx + 1;
         let look = label;
         let chrome = mid.chrome > 0.5 ? 1 : 0;
+        let chromeVar = 0;
         let swap = null;
         let pal = mid.palette | 0;
         let w = weightsFor(label);
         if (label === 'verse') {
           const cycle = ['stained-a', 'stained-b', 'chrome'];
-          // keep chrome sections in the chrome family, but still change look at least every sub-scene
           const pick = chrome ? ['chrome', 'stained-a', 'chrome', 'stained-b'][idx % 4] : cycle[idx % 3];
-          look = 'verse:' + pick;
           chrome = pick === 'chrome' ? 1 : 0;
-          swap = pick === 'stained-b' ? 1 : 0;
+          if (chrome) {
+            chromeVar = nextChromeVar();
+            look = 'verse:chrome:' + CHROME_VAR_NAMES[chromeVar];
+          } else {
+            look = 'verse:' + pick;
+            swap = pick === 'stained-b' ? 1 : 0;
+          }
         } else if (label === 'drop') {
-          pal = idx % 4;
-          // first sub-scene keeps the drop's own palette, then rotate
           if (k === 0) pal = mid.palette | 0;
           else pal = ((mid.palette | 0) + k) % 4;
           look = 'drop:' + palNames[pal];
@@ -1981,11 +1999,12 @@ function wrapVisualDriver(fn) {
           chrome = 0;
         } else if (label === 'buildup') {
           const pick = chrome ? (idx % 2 === 0 ? 'chrome' : 'stained') : (idx % 2 === 0 ? 'stained' : 'chrome');
-          if (cuts.length > 2) {
-            look = 'buildup:' + pick;
-            chrome = pick === 'chrome' ? 1 : 0;
+          if (cuts.length > 2) chrome = pick === 'chrome' ? 1 : 0;
+          if (chrome) {
+            chromeVar = nextChromeVar();
+            look = 'buildup:chrome:' + CHROME_VAR_NAMES[chromeVar];
           } else {
-            look = chrome ? 'buildup:chrome' : 'buildup:stained';
+            look = 'buildup:stained';
           }
         } else if (label === 'intro' || label === 'outro') {
           const alt = idx % 2 === 1;
@@ -1993,13 +2012,11 @@ function wrapVisualDriver(fn) {
           if (alt) w = weightsFor('breakdown');
           chrome = 0;
         }
-        scenes.push({ start: a, end: b, label, look, chrome, swap, pal, w, sectionChrome: mid.chrome > 0.5 ? 1 : 0 });
+        scenes.push({ start: a, end: b, label, look, chrome, chromeVar, swap, pal, w, sectionChrome: mid.chrome > 0.5 ? 1 : 0 });
       }
     }
-    // merge nothing; assert lengths
     for (const s of scenes) s.len = s.end - s.start;
 
-    // portals: keep existing section portals, add aperture at each internal cut
     const srcPortals = (st.scene && st.scene.portals) ? st.scene.portals : [];
     const portals = srcPortals.map(p => ({ ...p }));
     const sceneAt = (t) => {
@@ -2009,7 +2026,7 @@ function wrapVisualDriver(fn) {
     for (let i = 1; i < scenes.length; i++) {
       const prev = scenes[i - 1], next = scenes[i];
       const boundary = Math.abs(prev.end - next.start) < 1e-4 && sections.some(sc => Math.abs(sc.start - next.start) < 0.02);
-      if (boundary) continue; // existing section portal
+      if (boundary) continue;
       if (portals.some(p => Math.abs(p.t - next.start) < 0.05)) continue;
       const lead = Math.min(1.5 * barDur, Math.max(0.7, prev.len - 0.35));
       portals.push({
@@ -2017,6 +2034,7 @@ function wrapVisualDriver(fn) {
         lead,
         portalType: 'aperture',
         nextChrome: next.chrome,
+        nextChromeVar: next.chromeVar,
         nextW: next.w,
         nextPal: next.pal,
         nextTension: next.label === 'buildup' ? 0.25 : 0,
@@ -2029,6 +2047,7 @@ function wrapVisualDriver(fn) {
 
     // chrome travel: integrate a speed whose log-radius rate never drops below the reference minimum
     const chromeDepth = new Float64Array(N);
+    const chromeLog = new Float64Array(N);
     let depth = 0;
     const floorV = REF_LOGR_MIN / CHROME_LOG_PER_TRAVEL;
     let kickAcc = 0;
@@ -2044,14 +2063,25 @@ function wrapVisualDriver(fn) {
       const v = floorV * energy;
       depth += v / AFPS;
       chromeDepth[i] = depth;
+      chromeLog[i] = depth * CHROME_LOG_PER_TRAVEL;
     }
+    const sampleArr = (arr, tt) => {
+      const f = Math.max(0, Math.min(N - 1, tt * AFPS));
+      const i0 = Math.floor(f), i1 = Math.min(N - 1, i0 + 1);
+      const a = f - i0;
+      return arr[i0] * (1 - a) + arr[i1] * a;
+    };
     const timeline = scenes.map(s => ({
       start: +s.start.toFixed(3), end: +s.end.toFixed(3), length: +s.len.toFixed(3),
-      section: s.label, look: s.look, chrome: s.chrome, palette: s.pal,
+      section: s.label, look: s.look, chrome: s.chrome, chromeVar: s.chrome ? s.chromeVar : -1, palette: s.pal,
     }));
     const maxLen = Math.max(...timeline.map(s => s.length));
-    if (typeof window !== 'undefined') window.__visualScenes = { timeline, maxLen, ok: maxLen <= 10.0 + 1e-6, bpm, barDur };
-    return { scenes, portals, chromeDepth, AFPS, N, sceneAt };
+    let repeatFound = false;
+    for (let i = 1; i < timeline.length; i++) {
+      if (timeline[i].chrome && timeline[i - 1].chrome && timeline[i].chromeVar === timeline[i - 1].chromeVar) repeatFound = true;
+    }
+    if (typeof window !== 'undefined') window.__visualScenes = { timeline, maxLen, ok: maxLen <= 10.0 + 1e-6 && !repeatFound, repeatFound, bpm, barDur, variants: CHROME_VAR_NAMES };
+    return { scenes, portals, chromeDepth, chromeLog, travelArr, sampleArr, AFPS, N, sceneAt };
   }
 
   const wrapped = function driver(t) {
@@ -2066,6 +2096,7 @@ function wrapVisualDriver(fn) {
       target.wIntro = scene.w.wIntro; target.wVerse = scene.w.wVerse; target.wBuild = scene.w.wBuild;
       target.wDrop = scene.w.wDrop; target.wBreak = scene.w.wBreak; target.wOutro = scene.w.wOutro;
       target.chrome = scene.chrome;
+      target.chromeVar = (typeof window !== 'undefined' && typeof window.__forceChromeVar === 'number') ? window.__forceChromeVar : scene.chromeVar;
       if (scene.swap !== null && scene.swap !== undefined) target.swap = scene.swap;
       if (scene.label === 'drop' || scene.look.startsWith('drop:')) {
         target.palette = scene.pal;
@@ -2073,10 +2104,8 @@ function wrapVisualDriver(fn) {
       }
     };
     applyLook(sc, bs);
-    const ci = Math.max(0, Math.min(plan.N - 1, Math.round(t * plan.AFPS)));
-    bs.chromeTravel = plan.chromeDepth[ci];
+    bs.chromeTravel = plan.sampleArr(plan.chromeDepth, t);
 
-    // portal: prefer an active portal from the new list, including sub-scene cuts
     let active = null;
     for (const p of plan.portals) {
       if (t >= p.t - p.lead && t < p.t - 1e-6) {
@@ -2085,15 +2114,18 @@ function wrapVisualDriver(fn) {
         const dimIn = p.dimIn < 0.99 ? (0.72 + 0.14 * u * u) : 1.0;
         const nextPalW = [0, 0, 0, 0]; nextPalW[p.nextPal | 0] = 1;
         const pType = p.portalType === 'ring-gate' ? 2 : 1;
-        active = { active: pType, u, rad, dimIn, nextTension: p.nextTension || 0, rimCol: p.rimCol, nextW: p.nextW, nextPalW, nextChrome: p.nextChrome ? 1 : 0, t: p.t };
+        const remT = bs.chrome > 0.5
+          ? Math.max(0, plan.sampleArr(plan.chromeLog, p.t) - plan.sampleArr(plan.chromeLog, t))
+          : Math.max(0, plan.sampleArr(plan.travelArr, p.t) - plan.sampleArr(plan.travelArr, t));
+        active = { active: pType, u, rad, dimIn, nextTension: p.nextTension || 0, rimCol: p.rimCol, nextW: p.nextW, nextPalW, nextChrome: p.nextChrome ? 1 : 0, nextChromeVar: p.nextChromeVar || 0, remT, t: p.t };
         break;
       }
     }
     if (active) {
-      // align next-scene look with the sub-scene that starts at the boundary
       const ni = plan.sceneAt(active.t + 1e-3);
       const ns = plan.scenes[ni];
       active.nextChrome = ns.chrome;
+      active.nextChromeVar = ns.chromeVar;
       active.nextW = ns.w;
       active.nextPalW = [0, 1, 2, 3].map(k => k === (ns.pal | 0) ? 1 : 0);
       bs.portal = active;
@@ -2102,7 +2134,7 @@ function wrapVisualDriver(fn) {
     }
     return { ...out, bs };
   };
-  wrapped.__pass5 = true;
+  wrapped.__pass6 = true;
   return wrapped;
 }
 export function setDriver(fn){ DRIVER = wrapVisualDriver(fn) || DEFAULT_DRIVER; }
@@ -2116,7 +2148,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsN','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -2158,9 +2190,11 @@ export function start(canvas){
         const npw = ap.nextPalW || [1,0,0,0];
         gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
         gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, bs.chromeTravel||0);
+        gl.uniform4f(BU.uBsN, bs.chromeVar||0, ap.nextChromeVar||0, ap.remT||0, 1);
       } else {
         gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
         gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, bs.chromeTravel||0);
+        gl.uniform4f(BU.uBsN, bs.chromeVar||0, 0, 0, 0);
       }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
