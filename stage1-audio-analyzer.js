@@ -590,10 +590,7 @@ export function buildScene(data) {
       if (tt >= d0 && tt < d0 + 0.9) explode[i] = Math.max(explode[i], Math.exp(-(tt - d0) / 0.28));
     }
   }
-  const swapArr = new Float64Array(N);
-  for (let i = 0; i < N; i++) { const bp = F.barIndex[i] + F.barPhase[i]; swapArr[i] = Math.floor(bp / 2) % 2; }
   const swapE = new Float64Array(N);
-  { const rad = 2; for (let i = 0; i < N; i++) { let s2 = 0, c = 0; for (let j = -rad; j <= rad; j++) { const k = Math.min(N - 1, Math.max(0, i + j)); s2 += swapArr[k]; c++; } const u = s2 / c; swapE[i] = u * u * (3 - 2 * u); } }
   const outroHold = new Float64Array(N);
   const outroFade3 = Float64Array.from(outroFade);
   // The offline v4 page held the outro fade only for the fixed 165.2 s preview end of Burning Sky.
@@ -665,11 +662,100 @@ export function buildScene(data) {
   }
   // ======================= Stage 2b: deterministic phrase-driven bend path + verse CCW spin =======================
   const bend = buildBendPath(data, W, dropStarts);
-  // verse spin: CCW on screen at ~6 deg/s while the verse scene is showing, eased in/out by the scene weight itself
+  // ---- Stage 2f: deterministic checker colour swaps driven by the beat/bar grid and sections ----
+  const colourSwaps = [];
+  {
+    const P = data.beatPeriod || (60 / (data.bpm || 120));
+    const first = data.firstBeat || 0;
+    const off = data.downbeatOffset || 0;
+    const endT = N / AFPS;
+    const kicks = (data.kicks || []).slice().sort((a, b) => a - b);
+    const peak = new Set(dropPalettePlan.filter(d => d.palette === 'blue-gold').map(d => d.start));
+    const sectionAt = t => {
+      // A beat up to 100 ms before the detected drop boundary belongs to that drop.
+      if (dropStarts.some(ds => t >= ds - 0.10 && t < ds)) return 'drop';
+      // Section boundaries are rounded to analysis frames; match the boundary beat to its section.
+      const sc = data.sections.find(sc => sc.start > 0 && t < sc.start && sc.start - t <= 0.04)
+        || data.sections.find(sc => t >= sc.start - 1e-6 && t < sc.end);
+      if (sc) return sc.label;
+      const i = Math.max(0, Math.min(N - 1, Math.round(t * AFPS)));
+      return F.section[i];
+    };
+    const inInhale = t => dropStarts.some(ds => t >= ds - 1.55 && t < ds - 0.10);
+    const dropFor = t => dropPalettePlan.find(d => t >= d.start && t < d.end) || dropPalettePlan.find(d => t >= d.start - 0.10 && t < d.start);
+    const events = [];
+    const add = (t, section, rule) => {
+      if (t <= 0 || t >= endT || inInhale(t)) return;
+      // Keep a boundary event inside the section whose rule fired it.
+      const current = data.sections.find(sc => t >= sc.start - 1e-6 && t < sc.end);
+      if (current && current.label !== section) {
+        const next = data.sections.find(sc => sc.label === section && sc.start > t && sc.start - t <= 0.04);
+        if (next) t = next.start;
+      }
+      events.push({ t: Math.round(t * 1000) / 1000, section, rule });
+    };
+    const counts = {};
+    let prevSection = null;
+    for (let n = Math.ceil((0 - first) / P - 1e-6); ; n++) {
+      const t = first + n * P;
+      if (t >= endT) break;
+      if (t < 0) continue;
+      const sec = sectionAt(t);
+      const key = sec === 'drop' && dropFor(t) ? 'drop' + dropFor(t).start : sec;
+      if (key !== prevSection) { counts.bars = 0; counts.dropBeats = 0; prevSection = key; }
+      const bib = (((n - off) % 4) + 4) % 4;
+      if (sec === 'drop') {
+        const d = dropFor(t);
+        if (d && peak.has(d.start)) continue;
+        if (counts.dropBeats % 2 === 0) {
+          // Low-frequency kick detection peaks up to ~0.45 beat after the grid; each kick belongs to its nearest beat.
+          let best = t, bd = 1e9;
+          for (const k of kicks) {
+            if (d && (k < d.start || k >= d.end)) continue;
+            const dist = Math.abs(k - t);
+            if (dist < bd) { bd = dist; best = k; }
+          }
+          const snapped = bd < P * 0.5;
+          if (snapped) add(best, sec, 'drop: every 2 beats');
+          else add(d ? Math.max(t, d.start) : t, sec, 'drop: every 2 beats (no kick, beat grid)');
+        }
+        counts.dropBeats++;
+      } else if (sec === 'buildup') {
+        const nextDrop = dropStarts.find(ds => ds >= t);
+        const secEnd = (data.sections.find(sc => sc.label === 'buildup' && t >= sc.start - 0.02 && t < sc.end) || {}).end;
+        const target = nextDrop != null && (secEnd == null || nextDrop <= secEnd + 0.2) ? nextDrop - 1.55 : (secEnd != null ? secEnd : endT);
+        if (t >= target - 8 * P) add(t, sec, 'buildup: every beat');
+        else if (bib === 0) add(t, sec, 'buildup: every bar');
+        counts.bars += bib === 0 ? 1 : 0;
+      } else if (bib === 0) {
+        counts.bars++;
+        const every = sec === 'outro' ? 4 : 2;
+        if (counts.bars % every === 0) add(t, sec, (sec || 'verse') + ': every ' + every + ' bars');
+      }
+    }
+    for (const d of dropPalettePlan) {
+      if (!peak.has(d.start)) continue;
+      for (const k of kicks) if (k >= d.start - 0.10 && k < d.end) add(k, 'drop', 'peak drop: every kick');
+    }
+    events.sort((a, b) => a.t - b.t);
+    for (const e of events) {
+      if (colourSwaps.length && e.t - colourSwaps[colourSwaps.length - 1].t < 0.06) continue;
+      colourSwaps.push(e);
+    }
+    // Hard cut on the musical event: crisp and immediate.
+    let e = 0, state = 0;
+    for (let i = 0; i < N; i++) {
+      const t = i / AFPS;
+      while (e < colourSwaps.length && colourSwaps[e].t <= t + 1e-6) { state ^= 1; e++; }
+      swapE[i] = state;
+    }
+  }
+
+  // verse spin: CCW on screen while the verse scene is showing, eased in/out by the scene weight itself
   const verseSpin = new Float64Array(N);
-  { let a = 0; const rate = 10 * Math.PI / 180;   // ~10 deg/s added CCW; the verse spiral travel drifts ~4 deg/s CW, so net on-screen spin is ~6 deg/s CCW
+  { let a = 0; const rate = 25 * Math.PI / 180;   // stage 2f: 2.5x the previous 10 deg/s, same direction and easing
     for (let i = 0; i < N; i++) { a += rate * W.wVerse[i] / AFPS; verseSpin[i] = a; } }
-  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin };
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin, colourSwaps };
 }
 
 // Bend path: vanishing-point offset in units of the short screen side (+x = screen right, +y = screen up).
@@ -820,6 +906,14 @@ export function makeDriver(data, scene) {
   });
   const lerp = (a, x) => { const i0 = Math.floor(x), f = x - i0; const c = i => a[Math.max(0, Math.min(N - 1, i))]; return c(i0) * (1 - f) + c(i0 + 1) * f; };
   const nearest = i => Math.max(0, Math.min(N - 1, i));
+  const colourSwaps = scene.colourSwaps;
+  // Exact hard cut: the first displayed frame at or after the musical event changes colour.
+  const swapAt = t => {
+    if (!colourSwaps) return null;
+    let lo = 0, hi = colourSwaps.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (colourSwaps[m].t <= t + 1e-6) lo = m + 1; else hi = m; }
+    return lo & 1;
+  };
   return function driver(t) {
     const x = t * AFPS, i = nearest(Math.round(x));
     const bs = {
@@ -828,7 +922,7 @@ export function makeDriver(data, scene) {
       beatPhase: F.beatPhase[i], barPhase: F.barPhase[i], barPos: F.barIndex[i] + F.barPhase[i],
       sectionEnergy: lerp(F.sectionEnergy, x), rot: lerp(rot, x), tension: lerp(tension, x),
       wIntro: W.wIntro[i], wVerse: W.wVerse[i], wBuild: W.wBuild[i], wDrop: W.wDrop[i], wBreak: W.wBreak[i], wOutro: W.wOutro[i],
-      downbeat: dbp[i], outroFade: outroFade3[i], inhale: inhale[i], explode: explode[i], swap: swapE[i], outroHold: outroHold[i],
+      downbeat: dbp[i], outroFade: outroFade3[i], inhale: inhale[i], explode: explode[i], swap: colourSwaps ? swapAt(t) : swapE[i], outroHold: outroHold[i],
       section: F.section[i], barIndex: F.barIndex[i], isDownbeat: F.isDownbeat[i],
       travel: lerp(travelDepth, x), travelVel: travelVel[i],
       palette: scene.palette ? scene.palette[i] : 0,

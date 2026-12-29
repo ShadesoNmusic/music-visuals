@@ -1042,8 +1042,11 @@ vec3 burningSky(){
 
   float energy = clamp(0.25 + 0.75*secE, 0., 1.);
 
+  // stage 2f: the two tile colour families trade places in every scene
+  float cpar = mix(par, 1.0 - par, clamp(uBsF.z, 0., 1.));
+
   // intro/outro cell
-  vec3 cIO = mix(ioA, ioB, prof*(0.5 + 0.5*par));
+  vec3 cIO = mix(ioA, ioB, prof*(0.5 + 0.5*cpar));
   cIO = mix(cIO, ioSeam, line*0.6);
   // distant embers: sparse warm points drifting, only a few
   { // stage 2d: embers live in tube space (angle, depth) so they follow the bend
@@ -1059,14 +1062,14 @@ vec3 burningSky(){
 
   // verse cell
   vec3 cV = mix(vA, vB, prof);
-  cV = mix(cV, mix(vAlt*0.6, vAlt, prof), (1. - par)*0.75);
+  cV = mix(cV, mix(vAlt*0.6, vAlt, prof), (1. - cpar)*0.75);
   cV = mix(cV, vCyan*0.75, line*0.75);
   cV += vCyan*ribs*0.18;
 
   // buildup cell
   float coreT = tension*(1. - smoothstep(0.05, 0.55, r));
   vec3 cB = mix(bA, bB, prof);
-  cB = mix(cB, mix(bCop*0.55, bCop, prof), (1. - par)*(0.35 + 0.55*tension));
+  cB = mix(cB, mix(bCop*0.55, bCop, prof), (1. - cpar)*(0.35 + 0.55*tension));
   cB = mix(cB, bMag, coreT*0.55*prof);
   cB = mix(cB, mix(bCop, bMag, 0.5), line*0.7);
 
@@ -1106,8 +1109,9 @@ vec3 burningSky(){
   cD += ridgeHi*ridge*warmPar*0.35;  // fiery ridge highlight
 
   // breakdown
-  vec3 cK = kBg + mix(kInd, kTau, 0.5 + 0.5*sin(ang*2.0 + r*4.0))*ghost*0.75;
-  cK += mix(kInd, kTau, par)*prof*0.10*latW;
+  float kPair = 0.5 + 0.5*sin(ang*2.0 + r*4.0);
+  vec3 cK = kBg + mix(kInd, kTau, mix(kPair, 1.0 - kPair, clamp(uBsF.z, 0., 1.)))*ghost*0.75;
+  cK += mix(kInd, kTau, cpar)*prof*0.10*latW;
   cK = mix(cK, cK + kInd*0.15, line*latW);
 
   vec3 col = cIO*wIO + cV*wV + cB*wB + cD*wD + cK*wK;
