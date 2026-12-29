@@ -23,6 +23,8 @@ uniform float uBsI;   /* stage 2: beat-stepped lotus rotation (radians, +20 deg 
 uniform vec2 uBsJ;    /* stage 2b: bend offset of the vanishing point (short-side units; +x right, +y up) */
 uniform float uBsK;   /* stage 2b: verse CCW spin angle (radians, screen CCW) */
 uniform float uBsL;   /* stage 2d: camera roll / banking into turns (radians) */
+uniform int uBsIters;  /* adaptive tube-solve iteration limit */
+uniform vec4 uBsKey;   /* key light and half vector, computed once per frame */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -945,12 +947,14 @@ vec3 burningSky(){
     vec2 bUse = bendB;
     float bMax = 0.30*shortSide;
     if (length(bUse) > bMax) bUse *= bMax/length(bUse);
-    for (int it = 0; it < 8; it++) {
+    for (int it = 0; it < uBsIters; it++) {
       float g = (z*z)/(z*z + 36.0);
       p = uv0 - bUse*g;
       float zn = Rtube/max(length(p), 1e-4);
-      // damped update in log depth: undamped fixed-point oscillates and folds
-      z = exp(mix(log(max(z, 1e-4)), log(max(zn, 1e-4)), 0.5));
+      // stop once this pixel has converged
+      if (abs(zn - z) <= 0.0015*max(z, 1e-4)) break;
+      // damped geometric mean of depths (same as log-space mix): undamped fixed-point oscillates and folds
+      z = sqrt(max(z, 1e-4)*max(zn, 1e-4));
     }
     {
       float g = (z*z)/(z*z + 36.0);
@@ -1190,6 +1194,7 @@ vec3 burningSky(){
   col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);   /* v4: lift intro/breakdown/late-outro floor, seams scale with it (stay dark) */
 
   // ---- stage 2e: polished metallic cells; pulses make the metal shine ----
+  float lzE = log(max(tubeZ, 1e-3));
   {
     float dn = dmin/max(cellW, 1e-4);
     vec2 gdm = vec2(dFdx(dmin), dFdy(dmin));
@@ -1198,17 +1203,20 @@ vec3 burningSky(){
     float slope = (1.0 - smoothstep(0.10, 0.50, dn))*1.6;
     vec3 Nm = normalize(vec3(-inward*slope, 1.0));
     vec3 V = vec3(0.0, 0.0, 1.0);
-    float keyA = t*0.35;
-    vec3 Lk = normalize(vec3(cos(keyA), sin(keyA), 0.60));
-    vec3 Hk = normalize(Lk + V);
-    float spH = pow(max(dot(Nm, V), 0.0), 36.0);
+    vec3 Hk = uBsKey.xyz;
+    float nh = max(Nm.z, 0.0), nh2 = nh*nh;
+    float nh4 = nh2*nh2, nh8 = nh4*nh4, nh16 = nh8*nh8;
+    float spH = nh16*nh16*nh4;
     float spK = pow(max(dot(Nm, Hk), 0.0), 22.0);
-    vec3 Rm = reflect(-V, Nm);
-    float tzE = log(max(tubeZ, 1e-3)) + gTravel;
+    vec3 Rm = vec3(2.0*Nm.z*Nm.xy, 2.0*Nm.z*Nm.z - 1.0);
+    float tzE = lzE + gTravel;
     float taE = atan(tubeP.y, tubeP.x);
     float env = 0.5 + 0.5*sin(5.0*Rm.x + 3.0*Rm.y + 2.0*taE + 1.7*tzE);
-    float streak = pow(0.5 + 0.5*sin(11.0*Rm.y + 4.0*tzE + 1.3*Rm.x), 8.0);
-    float fres = pow(1.0 - max(dot(Nm, V), 0.0), 3.0);
+    float st = 0.5 + 0.5*sin(11.0*Rm.y + 4.0*tzE + 1.3*Rm.x);
+    st *= st; st *= st;
+    float streak = st*st;
+    float fr1 = 1.0 - max(Nm.z, 0.0);
+    float fres = fr1*fr1*fr1;
     float mx = max(max(col.r, col.g), max(col.b, 1e-3));
     vec3 tint = mix(vec3(1.0), col/mx, 0.80);
     float kShine = kick*(1.0 + 1.3*wD) + 0.8*explode;
@@ -1239,7 +1247,7 @@ vec3 burningSky(){
   // ---- stage 2e: sharp infinitely deep centre ----
   {
     float rp = length(tubeP);
-    float lz = log(max(tubeZ, 1e-3));
+    float lz = lzE;
     float dim = exp(-0.78*max(lz - 0.7, 0.0));
     float pinR = 0.025*shortSide;
     float pin = smoothstep(pinR*0.40, pinR, rp);
@@ -1413,7 +1421,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1421,6 +1429,17 @@ export function start(canvas){
     const D=DRIVER(tq); for(const k of ST){ const v=D[k]||[0,0]; gl.uniform2f(SU[k],v[0],v[1]); } gl.uniform2f(U.beat,(D.beat||[0,0])[0],(D.beat||[0,0])[1]);
     const bs = D && D.bs;
     gl.uniform1f(BU.uBsOn, (bs || window.__bsMode) ? 1 : 0);
+    {
+      const bendAmt = bs ? Math.min(0.30, Math.hypot(bs.bendX||0, bs.bendY||0)) : 0;
+      const iters = bendAmt < 0.06 ? 3 : bendAmt < 0.12 ? 4 : bendAmt < 0.18 ? 6 : 8;
+      gl.uniform1i(BU.uBsIters, iters);
+      const keyA = tq*0.35;
+      const lx = Math.cos(keyA), ly = Math.sin(keyA), lz = 0.60;
+      const ln = Math.hypot(lx, ly, lz);
+      const hx = lx/ln, hy = ly/ln, hz = lz/ln + 1;
+      const hn = Math.hypot(hx, hy, hz);
+      gl.uniform4f(BU.uBsKey, hx/hn, hy/hn, hz/hn, 0);
+    }
     if (bs){
       gl.uniform4f(BU.uBsA, bs.sub||0, bs.lowMid||0, bs.mid||0, bs.high||0);
       gl.uniform4f(BU.uBsB, bs.kick||0, bs.snare||0, bs.hat||0, bs.barPos||0);
@@ -1436,11 +1455,13 @@ export function start(canvas){
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
         let acc = 0, wsum = 0;
+        const dt = 1/30;
+        let Bprev = smp(tq - 4*dt);
         for (let k = -4; k <= 4; k++) {
           const w = 1 - Math.abs(k)/5;
-          const dt = 1/30;
-          const tA = tq + k*dt, tB = tA + dt;
-          const A = smp(tA), B = smp(tB);
+          const tB = tq + k*dt + dt;
+          const A = Bprev, B = smp(tB);
+          Bprev = B;
           const vx = (B[0]-A[0])/dt, vy = (B[1]-A[1])/dt;
           const cross = A[0]*vy - A[1]*vx;
           const signed = cross*2.2 + vx*1.3 + vy*1.1;
@@ -1456,12 +1477,47 @@ export function start(canvas){
     gl.drawArrays(gl.TRIANGLES,0,3); gl.finish();
     return fr;
   }
+  // ---- render resolution and fps governor ----
+  const baseW = canvas.width, baseH = canvas.height;
+  let renderScale = 1, govLast = 0, govSlow = 0, govFast = 0, scaleLocked = false;
+  function applyScale(scale){
+    // The canvas is already a fixed-size buffer (540x960 by default), independent of devicePixelRatio.
+    // If a display-sized buffer is used, cap its pixel ratio at 2.
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    renderScale = scale;
+    const w = Math.max(2, Math.round(baseW*scale/2)*2);
+    const h = Math.max(2, Math.round(baseH*scale/2)*2);
+    canvas.dataset.dprCap = String(dpr);
+    if (canvas.width !== w || canvas.height !== h){ canvas.width = w; canvas.height = h; }
+  }
+  window.__governor = (nowMs) => {
+    if (scaleLocked || document.hidden){ govLast = nowMs; govSlow = 0; govFast = 0; return; }
+    const dt = govLast ? nowMs - govLast : 0;
+    govLast = nowMs;
+    if (dt <= 0 || dt > 5000){ govSlow = 0; govFast = 0; return; }
+    if (dt > 20){
+      govSlow += dt; govFast = 0;
+      if (govSlow >= 1000 && renderScale > 0.8){ applyScale(0.8); govSlow = 0; }
+    } else {
+      govSlow = 0;
+      if (dt <= 18){
+        govFast += dt;
+        if (govFast >= 2000 && renderScale < 1){ applyScale(1); govFast = 0; }
+      } else govFast = 0;
+    }
+  };
+  window.__renderScale = {
+    lock(on){ scaleLocked = !!on; govLast = 0; govSlow = 0; govFast = 0; },
+    state(){ return { scale: renderScale, width: canvas.width, height: canvas.height, locked: scaleLocked, dprCap: Math.min(window.devicePixelRatio || 1, 2) }; }
+  };
+  applyScale(1);
+
   let manual=false, t0=null;
   window.__drive=(fn)=>setDriver(fn); window.__setDriver=window.__drive;
   window.__setTime=(t)=>{manual=true; return render(t);};
   window.__frame=(n)=>{manual=true; return render(n/FPS);};
   const now=()=> (window.__vt!=null&&window.__vt>0)?window.__vt:performance.now();
-  (function loop(){ if(!manual){ if(t0==null)t0=now(); render((now()-t0)/1000); } requestAnimationFrame(loop); })();
+  (function loop(){ if(!manual){ window.__governor(performance.now()); if(t0==null)t0=now(); render((now()-t0)/1000); } requestAnimationFrame(loop); })();
   window.__ready=true;
   return {render};
 }

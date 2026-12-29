@@ -233,6 +233,7 @@ let lastShown = -1;
 function tick(){
   if (buffer && driver){
     const t = position();
+    window.__governor?.(performance.now());
     window.__setTime(t);
     if (Math.abs(t - lastShown) > 0.05){ lastShown = t; updateHud(t); }
     if (!playing && offset >= duration && duration > 0) updatePlayIcon();
@@ -543,6 +544,8 @@ function startRecording(fromStart){
   $('dlshare').classList.remove('on');
   try {
     if (!recDest){ recDest = ctx.createMediaStreamDestination(); gain.connect(recDest); }   // parallel tap after the volume gain: speakers unchanged, no double gain
+    // Keep one canvas size for the whole recording so the captured stream stays stable.
+    window.__renderScale?.lock(true);
     const vstream = canvas.captureStream(30);
     recStream = new MediaStream([...vstream.getVideoTracks(), ...recDest.stream.getAudioTracks()]);
     recMime = pickMime();
@@ -550,6 +553,7 @@ function startRecording(fromStart){
     if (recMime) opts.mimeType = recMime;
     recorder = new MediaRecorder(recStream, opts);
   } catch (e) {
+    window.__renderScale?.lock(false);
     dlMsg('Could not start recording: ' + (e && e.message || e), true); return;
   }
   recChunks = [];
@@ -561,7 +565,7 @@ function startRecording(fromStart){
   recording = true;
   setRecordingUi(true);
   play(recStartPos);
-  try { recorder.start(250); } catch (e) { recording = false; setRecordingUi(false); dlMsg('Could not start recording: ' + (e && e.message || e), true); return; }
+  try { recorder.start(250); } catch (e) { window.__renderScale?.lock(false); recording = false; setRecordingUi(false); dlMsg('Could not start recording: ' + (e && e.message || e), true); return; }
   recWall0 = performance.now();
   $('rectime').textContent = '0:00';
   clearInterval(recTimer);
@@ -582,6 +586,7 @@ function finishRecording(why){
   dlMsg('Finishing video…');
 }
 function saveRecording(){
+  window.__renderScale?.lock(false);
   setRecordingUi(false); hudPinned = false;
   const type = (recorder && recorder.mimeType) || recMime || 'video/webm';
   const blob = new Blob(recChunks, { type });
