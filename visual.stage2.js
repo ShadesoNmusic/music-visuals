@@ -31,6 +31,7 @@ uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
 uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
 uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, 0) */
 float gTravel = 0.;
+float gChromeTravel = 0.;   // pass 5: chrome-only travel, floored at the reference speed
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
 float gBK = 1., gIK = 0.;   /* v2m: build blue brightness, inner-flame dimming */
@@ -1234,7 +1235,7 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   float ta = atan(uvBase.y, uvBase.x);
   const float NCOL = 30.0;
   float aCoord = (ta / TAU + 0.5) * NCOL;
-  float zCoord = lzE * 5.2 + gTravel * 2.45;
+  float zCoord = lzE * 5.2 + gChromeTravel * 2.45;
 
   // 8-step front-to-back 2.5D extrusion: deep relief, tall protrusions and deep recesses
   bool hit = false;
@@ -1243,13 +1244,13 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   vec2 hitF = vec2(0.0);
   float hitH = 0.0;
   float prevHTest = 0.97;
-  float prevZOff = -1.05 * 0.97;
+  float prevZOff = -1.16 * 0.97;
   float hitStep = 0.0;
 
   for (int s = 0; s < 8; s++) {
     float fs = float(s);
     float hTest = 0.97 - fs * 0.125;            // 0.97 .. 0.095
-    float zOff = -1.05 * hTest;                 // deeper parallax than pass 1 (0.56)
+    float zOff = -1.16 * hTest;                 // pass 5: a bit more parallax
     vec2 gPos = vec2(aCoord, zCoord + zOff);
     vec2 cid = floor(gPos);
     cid.x = mod(cid.x, NCOL);
@@ -1279,7 +1280,7 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   // pass 3: linear refine between the last two relief steps so side walls are continuous (no terrace bands)
   float sideV = 0.0;
   if (hit && isSide && hitStep > 0.5) {
-    float zCur = -1.05 * (0.97 - hitStep * 0.125);
+    float zCur = -1.16 * (0.97 - hitStep * 0.125);
     vec2 fPrev = fract(vec2(aCoord, zCoord + prevZOff)) - 0.5;
     vec2 fCur = fract(vec2(aCoord, zCoord + zCur)) - 0.5;
     float dPrev = max(abs(fPrev.x) - 0.40, abs(fPrev.y) - 0.36);
@@ -1309,7 +1310,7 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     // a hit outside it is a side wall, and the side is the top edge the pixel lies beyond.
     // local position of this pixel in the hit block's own top footprint (origin = block centre),
     // so a side whose top has shifted into the neighbouring depth cell is still measured against its own block
-    vec2 topPos = vec2(aCoord, zCoord - 1.05 * hitH);
+    vec2 topPos = vec2(aCoord, zCoord - 1.16 * hitH);
     float dxA = topPos.x - hitId.x;
     dxA -= NCOL * floor(dxA / NCOL + 0.5);          // wrap angular difference to [-NCOL/2, NCOL/2]
     vec2 fTop = vec2(dxA, topPos.y - hitId.y) - 0.5;
@@ -1399,7 +1400,13 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     }
     // dark seam between blocks (front faces only; side faces stay solid, no layer banding)
     if (!isSide) col *= smoothstep(0.0, 0.012, edgeDist);
-    else col *= 0.46;   // pass 4: uniform side shade (step-dependent sideV gradient removed)
+    else {
+      // pass 5: continuous bevel profile across the side, independent of the relief steps
+      float outside = max(max(ox, oy), 0.0);
+      float bevelU = smoothstep(0.0, 0.20, outside);
+      bevelU = bevelU * bevelU * (3.0 - 2.0 * bevelU);
+      col *= mix(0.58, 0.34, bevelU);
+    }
   }
 
   if (bendL > 1e-5) {
@@ -1436,12 +1443,14 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
       float taO = atan(uvBase.y, uvBase.x);             // same bent centreline + banking + spin as the walls
       const float SA = 46.0;                            // angular cells
       const float SZ = 7.5;                             // depth cells per log unit
-      vec2 sp = vec2((taO / TAU + 0.5) * SA, lzOut * SZ + gTravel * (2.45 * SZ / 5.2));
+      vec2 sp = vec2((taO / TAU + 0.5) * SA, lzOut * SZ + gChromeTravel * (2.45 * SZ / 5.2));
       vec2 sid = floor(sp);
       sid.x = mod(sid.x, SA);
       float hs = cbHash(sid + vec2(11.3, 27.9));
       // density rises with depth so points converge toward the centre
-      float dens = mix(0.80, 0.42, smoothstep(0.2, 3.0, lzOut));
+      // pass 5: more numerous, especially at mid-depth
+      float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
+      float dens = mix(0.62, 0.30, smoothstep(0.2, 3.0, lzOut)) - 0.16 * midD;
       if (hs > dens) {
         vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
         vec2 d = fract(sp) - jit;
@@ -1450,14 +1459,24 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
         vec2 dpx = d / max(fw, vec2(1e-5));
         float rpx = length(dpx);
         float core = 1.0 - smoothstep(0.55, 1.45, rpx);  // ~1-2 px core, anti-aliased
+        float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22; // tiny glow, <= 3 px, no haze
         float hc = cbHash(sid + vec2(17.1, 5.5));
         vec3 tint = hc < 0.30 ? vec3(0.70, 0.92, 1.00) : hc < 0.52 ? vec3(1.00, 0.78, 0.80) : hc < 0.72 ? vec3(0.78, 0.82, 1.00) : vec3(1.00);
         float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
-        float bri = (1.25 + 0.45 * kick) * tw;
+        float bri = (3.15 + 0.90 * kick) * tw;   // pass 5: ~2.5x brighter
         // keep the deep centre black: fade the star layer out toward the pinpoint
         float rpS = length(tubeP);
         float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
-        col += tint * core * bri * gapMask * starFade;
+        // clip to the tunnel: the black surround outside the block field gets no dots
+        // tunnel mask in screen space: keep dots in the block field, fade the black frame corners
+        // elliptical screen mask: the black surround and frame corners outside the block field get no dots
+        // scrP = (frag - 0.5*res) / res.y, so portrait edges are x=+/-0.281, y=+/-0.5
+        vec2 q = scrP / vec2(0.5 * res.x / res.y, 0.5);
+        float corner = smoothstep(0.62, 0.86, abs(q.x)) * smoothstep(0.62, 0.88, abs(q.y));
+        float outer = smoothstep(0.86, 1.00, max(abs(q.x), abs(q.y)));
+        float tunnelMask = (1.0 - corner) * (1.0 - outer);
+        tunnelMask *= smoothstep(0.08, 0.18, length(tubeP) / max(shortSide, 1e-3));
+        col += tint * (core + halo) * bri * gapMask * starFade * tunnelMask;
       }
     }
   }
@@ -1552,6 +1571,26 @@ vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 
     col = mix(col, min(segCol, vec3(0.95)), mask * ringVis);
   }
 
+  // pass 5: same 30 silver/gold streaks on the ring-gate pass-through edge
+  {
+    float edgeR = bigInner;
+    float seg = (ta / TAU + 0.5) * 30.0;
+    float sidL = floor(seg);
+    float sfL = abs(fract(seg) - 0.5);
+    float halfW = 0.055;
+    float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
+    float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
+    float lenL = max(edgeR * 0.10, 7.0 * px);
+    float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - edgeR));
+    float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - edgeR));
+    float gold = mod(sidL, 2.0);
+    vec3 lineC = mix(vec3(0.86, 0.89, 0.94), vec3(1.00, 0.78, 0.32), gold);
+    float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(ta * 6.0 - t * 2.4 + sidL * 0.7));
+    float visL = smoothstep(0.20, 0.42, uGate) * smoothstep(0.012, 0.030, edgeR) * (1.0 - smoothstep(0.92, 1.0, uGate));
+    col += lineC * angGlow * radGlow * 0.28 * shimmer * visL;
+    col = mix(col, min(lineC * (1.15 + 0.45 * shimmer), vec3(1.0)), angCore * radCore * 0.92 * visL);
+  }
+
   float pinR = 0.025 * shortSide;
   col *= smoothstep(pinR * 0.40, pinR, rp);
   return col;
@@ -1559,6 +1598,7 @@ vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 
 
 vec3 burningSky(){
   gTravel = uBsG;
+  gChromeTravel = uBsM.w > 0.0 ? uBsM.w : uBsG;
   float rot = uBsC.z, tension = uBsC.w;
   float wI = uBsD.x, wV = uBsD.y, wB = uBsD.z, wD = uBsD.w;
   float wK = uBsE.x, wO = uBsE.y, outroFade = uBsE.w;
@@ -1641,7 +1681,7 @@ vec3 burningSky(){
     float pNextT = uBsP0.w;
     float rp = length(tubeP);
     float px = 1.0 / res.y;
-    float band = 2.5 * px;
+    float band = max(2.5 * px, max(pRad * 0.20, 14.0 * px)); // wide enough for the radial streaks
     float nwIO = uBsP1.w;
     float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
 
@@ -1666,11 +1706,25 @@ vec3 burningSky(){
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
       float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
       col = mix(cOut, cIn, edge);
-      float rimLine = 1.0 - smoothstep(0.5*px, 2.2*px, abs(rp - pRad));
+      // pass 5: 30 thin silver/gold radial streaks around the aperture edge (no blended rim line)
       float rimAng = atan(tubeP.y, tubeP.x);
-      float rimSpec = 0.78 + 0.32*(0.5 + 0.5*cos(2.0*rimAng - t*1.8));
-      vec3 rimCol = uBsP1.rgb * (1.20 + 0.35*rimSpec);
-      col = mix(col, rimCol, rimLine * 0.85 * smoothstep(0.015, 0.032, pRad));
+      float seg = (rimAng / TAU + 0.5) * 30.0;
+      float sidL = floor(seg);
+      float sfL = abs(fract(seg) - 0.5);
+      float halfW = 0.055;                       // angular half-width in segment units
+      float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
+      float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
+      float lenL = max(pRad * 0.16, 12.0 * px);   // streaks scale with the aperture
+      float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - pRad));
+      float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - pRad));
+      float gold = mod(sidL, 2.0);
+      vec3 silver = vec3(0.86, 0.89, 0.94);
+      vec3 goldC = vec3(1.00, 0.78, 0.32);
+      vec3 lineC = mix(silver, goldC, gold);
+      float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(rimAng * 6.0 - t * 2.4 + sidL * 0.7));
+      float visL = smoothstep(0.012, 0.030, pRad);
+      col += lineC * angGlow * radGlow * 0.55 * shimmer * visL;
+      col = mix(col, min(lineC * (1.35 + 0.55 * shimmer), vec3(1.15)), angCore * radCore * visL);
     }
   } else {
     col = outChrome
@@ -1831,7 +1885,227 @@ export function DEFAULT_DRIVER(t){
   return {...S, beat:[k,age]};
 }
 let DRIVER = DEFAULT_DRIVER;
-export function setDriver(fn){ DRIVER = fn || DEFAULT_DRIVER; }
+// ---- pass 5: visual sub-scenes <= 10 s, and chrome travel floored at the reference speed ----
+// Stage 1 analysis is untouched. This wraps the driver and only changes which visual look is shown.
+const REF_LOGR_MIN = 1.33;          // reference chrome min d(log radius)/dt, clip t=20-21.6
+const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
+function wrapVisualDriver(fn) {
+  if (!fn || fn.__pass5) return fn;
+  let plan = null;
+  const weightsFor = (label) => ({
+    wIntro: label === 'intro' ? 1 : 0,
+    wVerse: label === 'verse' ? 1 : 0,
+    wBuild: label === 'buildup' ? 1 : 0,
+    wDrop: label === 'drop' ? 1 : 0,
+    wBreak: label === 'breakdown' ? 1 : 0,
+    wOutro: label === 'outro' ? 1 : 0,
+  });
+  function build() {
+    const st = (typeof window !== 'undefined') ? window.__stage1 : null;
+    const data = st && (st.data || st.analysis);
+    if (!data || !data.sections || !data.duration) return null;
+    const AFPS = data.fps || 30;
+    const N = data.frameCount || Math.round(data.duration * AFPS);
+    const bpm = data.bpm || 150;
+    const barDur = 4 * (60 / bpm);
+    const sections = data.sections;
+    // bar boundaries from downbeats
+    const bars = [];
+    for (let i = 0; i < N; i++) {
+      const q = fn(i / AFPS);
+      const bs = q && q.bs;
+      if (!bs) return null;
+      if (bs.isDownbeat) bars.push(i / AFPS);
+    }
+    const scenes = [];
+    const lookCounters = { verse: 0, drop: 0, breakdown: 0, buildup: 0, intro: 0, outro: 0 };
+    const palNames = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
+    for (let si = 0; si < sections.length; si++) {
+      const sec = sections[si];
+      const t0 = sec.start, t1 = sec.end;
+      const len = t1 - t0;
+      const cuts = [t0];
+      if (len > 10.0 + 1e-6) {
+        // prefer 4-bar chunks; use 8 bars only if that still fits in 10 s
+        let chunkBars = 4;
+        if (8 * barDur <= 10.0 && 4 * barDur < 3.2) chunkBars = 8;
+        const target = chunkBars * barDur;
+        let cursor = t0;
+        while (t1 - cursor > 10.0 + 1e-6) {
+          const want = cursor + target;
+          // snap to nearest bar boundary strictly inside (cursor+1.0, min(cursor+10, t1-1.0))
+          let best = null;
+          for (const b of bars) {
+            if (b <= cursor + 1.0 || b >= t1 - 0.8) continue;
+            if (b - cursor > 10.0) continue;
+            const d = Math.abs(b - want);
+            if (best === null || d < Math.abs(best - want)) best = b;
+          }
+          if (best === null) best = Math.min(cursor + Math.min(target, 9.6), t1);
+          if (best <= cursor + 0.5) break;
+          cuts.push(best);
+          cursor = best;
+        }
+      }
+      cuts.push(t1);
+      const base = fn((t0 + t1) * 0.5).bs;
+      for (let k = 0; k < cuts.length - 1; k++) {
+        const a = cuts[k], b = cuts[k + 1];
+        const mid = fn((a + b) * 0.5).bs;
+        const label = sec.label;
+        const idx = lookCounters[label] || 0;
+        lookCounters[label] = idx + 1;
+        let look = label;
+        let chrome = mid.chrome > 0.5 ? 1 : 0;
+        let swap = null;
+        let pal = mid.palette | 0;
+        let w = weightsFor(label);
+        if (label === 'verse') {
+          const cycle = ['stained-a', 'stained-b', 'chrome'];
+          // keep chrome sections in the chrome family, but still change look at least every sub-scene
+          const pick = chrome ? ['chrome', 'stained-a', 'chrome', 'stained-b'][idx % 4] : cycle[idx % 3];
+          look = 'verse:' + pick;
+          chrome = pick === 'chrome' ? 1 : 0;
+          swap = pick === 'stained-b' ? 1 : 0;
+        } else if (label === 'drop') {
+          pal = idx % 4;
+          // first sub-scene keeps the drop's own palette, then rotate
+          if (k === 0) pal = mid.palette | 0;
+          else pal = ((mid.palette | 0) + k) % 4;
+          look = 'drop:' + palNames[pal];
+          chrome = 0;
+        } else if (label === 'breakdown') {
+          const lotus = idx % 2 === 1;
+          look = lotus ? 'breakdown:lotus' : 'breakdown:wireframe';
+          if (lotus) w = weightsFor('intro');
+          chrome = 0;
+        } else if (label === 'buildup') {
+          const pick = chrome ? (idx % 2 === 0 ? 'chrome' : 'stained') : (idx % 2 === 0 ? 'stained' : 'chrome');
+          if (cuts.length > 2) {
+            look = 'buildup:' + pick;
+            chrome = pick === 'chrome' ? 1 : 0;
+          } else {
+            look = chrome ? 'buildup:chrome' : 'buildup:stained';
+          }
+        } else if (label === 'intro' || label === 'outro') {
+          const alt = idx % 2 === 1;
+          look = alt ? label + ':wireframe' : label + ':lotus';
+          if (alt) w = weightsFor('breakdown');
+          chrome = 0;
+        }
+        scenes.push({ start: a, end: b, label, look, chrome, swap, pal, w, sectionChrome: mid.chrome > 0.5 ? 1 : 0 });
+      }
+    }
+    // merge nothing; assert lengths
+    for (const s of scenes) s.len = s.end - s.start;
+
+    // portals: keep existing section portals, add aperture at each internal cut
+    const srcPortals = (st.scene && st.scene.portals) ? st.scene.portals : [];
+    const portals = srcPortals.map(p => ({ ...p }));
+    const sceneAt = (t) => {
+      for (let i = 0; i < scenes.length; i++) if (t >= scenes[i].start - 1e-6 && t < scenes[i].end - 1e-6) return i;
+      return scenes.length - 1;
+    };
+    for (let i = 1; i < scenes.length; i++) {
+      const prev = scenes[i - 1], next = scenes[i];
+      const boundary = Math.abs(prev.end - next.start) < 1e-4 && sections.some(sc => Math.abs(sc.start - next.start) < 0.02);
+      if (boundary) continue; // existing section portal
+      if (portals.some(p => Math.abs(p.t - next.start) < 0.05)) continue;
+      const lead = Math.min(1.5 * barDur, Math.max(0.7, prev.len - 0.35));
+      portals.push({
+        t: next.start,
+        lead,
+        portalType: 'aperture',
+        nextChrome: next.chrome,
+        nextW: next.w,
+        nextPal: next.pal,
+        nextTension: next.label === 'buildup' ? 0.25 : 0,
+        dimIn: 1.0,
+        rimCol: [0.8, 0.8, 0.85],
+        sub: true,
+      });
+    }
+    portals.sort((a, b) => a.t - b.t);
+
+    // chrome travel: integrate a speed whose log-radius rate never drops below the reference minimum
+    const chromeDepth = new Float64Array(N);
+    let depth = 0;
+    const floorV = REF_LOGR_MIN / CHROME_LOG_PER_TRAVEL;
+    let kickAcc = 0;
+    for (let i = 0; i < N; i++) {
+      const bs = fn(i / AFPS).bs;
+      kickAcc += ((bs.kick || 0) - kickAcc) * (1 - Math.exp(-1 / (0.45 * AFPS)));
+      const bpmK = Math.max(1, bpm / 150);
+      let energy = 1.0 + 0.35 * kickAcc + 0.18 * (bpmK - 1);
+      const lab = bs.section;
+      if (lab === 'buildup') energy += 0.22;
+      if (lab === 'drop') energy += 0.38;
+      energy += 0.25 * (bs.portal && bs.portal.active ? 1 : 0);
+      const v = floorV * energy;
+      depth += v / AFPS;
+      chromeDepth[i] = depth;
+    }
+    const timeline = scenes.map(s => ({
+      start: +s.start.toFixed(3), end: +s.end.toFixed(3), length: +s.len.toFixed(3),
+      section: s.label, look: s.look, chrome: s.chrome, palette: s.pal,
+    }));
+    const maxLen = Math.max(...timeline.map(s => s.length));
+    if (typeof window !== 'undefined') window.__visualScenes = { timeline, maxLen, ok: maxLen <= 10.0 + 1e-6, bpm, barDur };
+    return { scenes, portals, chromeDepth, AFPS, N, sceneAt };
+  }
+
+  const wrapped = function driver(t) {
+    const out = fn(t);
+    if (!out || !out.bs) return out;
+    if (!plan) plan = build();
+    if (!plan) return out;
+    const bs = { ...out.bs };
+    const i = plan.sceneAt(t);
+    const sc = plan.scenes[i];
+    const applyLook = (scene, target) => {
+      target.wIntro = scene.w.wIntro; target.wVerse = scene.w.wVerse; target.wBuild = scene.w.wBuild;
+      target.wDrop = scene.w.wDrop; target.wBreak = scene.w.wBreak; target.wOutro = scene.w.wOutro;
+      target.chrome = scene.chrome;
+      if (scene.swap !== null && scene.swap !== undefined) target.swap = scene.swap;
+      if (scene.label === 'drop' || scene.look.startsWith('drop:')) {
+        target.palette = scene.pal;
+        target.palW = [0, 1, 2, 3].map(k => k === (scene.pal | 0) ? 1 : 0);
+      }
+    };
+    applyLook(sc, bs);
+    const ci = Math.max(0, Math.min(plan.N - 1, Math.round(t * plan.AFPS)));
+    bs.chromeTravel = plan.chromeDepth[ci];
+
+    // portal: prefer an active portal from the new list, including sub-scene cuts
+    let active = null;
+    for (const p of plan.portals) {
+      if (t >= p.t - p.lead && t < p.t - 1e-6) {
+        const u = Math.min(1, Math.max(0, (t - (p.t - p.lead)) / p.lead));
+        const rad = 0.014 + 1.016 * Math.pow(u, 4.20);
+        const dimIn = p.dimIn < 0.99 ? (0.72 + 0.14 * u * u) : 1.0;
+        const nextPalW = [0, 0, 0, 0]; nextPalW[p.nextPal | 0] = 1;
+        const pType = p.portalType === 'ring-gate' ? 2 : 1;
+        active = { active: pType, u, rad, dimIn, nextTension: p.nextTension || 0, rimCol: p.rimCol, nextW: p.nextW, nextPalW, nextChrome: p.nextChrome ? 1 : 0, t: p.t };
+        break;
+      }
+    }
+    if (active) {
+      // align next-scene look with the sub-scene that starts at the boundary
+      const ni = plan.sceneAt(active.t + 1e-3);
+      const ns = plan.scenes[ni];
+      active.nextChrome = ns.chrome;
+      active.nextW = ns.w;
+      active.nextPalW = [0, 1, 2, 3].map(k => k === (ns.pal | 0) ? 1 : 0);
+      bs.portal = active;
+    } else {
+      bs.portal = null;
+    }
+    return { ...out, bs };
+  };
+  wrapped.__pass5 = true;
+  return wrapped;
+}
+export function setDriver(fn){ DRIVER = wrapVisualDriver(fn) || DEFAULT_DRIVER; }
 export function start(canvas){
   const gl = canvas.getContext('webgl2',{preserveDrawingBuffer:true, antialias:false});
   const sh=(ty,src)=>{const s=gl.createShader(ty);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;};
@@ -1883,10 +2157,10 @@ export function start(canvas){
         gl.uniform4f(BU.uBsP2, nw.wVerse||0, nw.wBuild||0, nw.wDrop||0, nw.wBreak||0);
         const npw = ap.nextPalW || [1,0,0,0];
         gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
-        gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, 0);
+        gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, bs.chromeTravel||0);
       } else {
         gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
-        gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, 0);
+        gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, bs.chromeTravel||0);
       }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
