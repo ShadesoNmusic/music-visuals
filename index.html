@@ -76,9 +76,29 @@
   .pwrow{display:flex;gap:8px;margin-top:12px}
   .pwrow button{flex:1;min-height:44px;border-radius:12px;font-size:14px;font-weight:600}
   .pwrow .cancel{background:rgba(255,255,255,.10)}
+  .inapp{display:none;gap:10px;align-items:flex-start;background:#2a1d0c;border:1px solid rgba(255,190,90,.55);border-radius:14px;padding:10px 6px 10px 14px;color:#fff3dc;font-size:14px;line-height:1.35}
+  .inapp.on{display:flex}
+  .inapp p{margin:0;flex:1;padding:5px 0}
+  .inapp button{width:40px;height:36px;flex:none;border-radius:10px;font-size:22px;line-height:1;color:#fff3dc;background:rgba(255,255,255,.08)}
+  #inappbanner{position:fixed;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);width:min(520px,calc(100vw - 20px));z-index:9;box-shadow:0 12px 40px rgba(0,0,0,.5)}
+  #inapppanel{margin-bottom:10px;font-size:13px}
+  #dlshare{text-align:center;padding:8px 10px;overflow-wrap:anywhere;cursor:pointer}
+  #dlshareerr,#shareoverlayerr{margin:8px 0 0;font-size:12px;color:#ff8a8a;overflow-wrap:anywhere}
+  #dlshareerr:empty,#shareoverlayerr:empty{display:none}
+  #shareoverlay{position:fixed;inset:0;z-index:20;display:none;flex-direction:column;align-items:center;gap:10px;padding:max(12px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom));background:rgba(0,0,0,.96);overflow:auto}
+  #shareoverlay.on{display:flex}
+  #shareoverlay .top{width:min(720px,100%);display:flex;justify-content:space-between;align-items:center;gap:12px}
+  #shareoverlayinfo{font-size:13px;color:#c3cadb;overflow-wrap:anywhere;min-width:0}
+  #shareoverlayclose{min-height:44px;min-width:64px;padding:8px 14px;border-radius:12px;background:rgba(255,255,255,.14);font-size:14px;font-weight:600;flex:none}
+  #shareoverlayvideo{width:min(720px,100%);flex:1 1 auto;min-height:0;object-fit:contain;background:#000;-webkit-touch-callout:default}
+  #shareoverlayhint{margin:0;text-align:center;font-size:16px;font-weight:600}
+  #shareoverlaysub{margin:-4px 0 0;text-align:center;font-size:12px;color:#aeb7cb}
+  #shareoverlaydl{min-height:46px;width:min(440px,100%);display:flex;align-items:center;justify-content:center;text-align:center;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,#2f6bff,#19b6ff);color:#fff;font-size:14px;font-weight:600;text-decoration:none;overflow-wrap:anywhere}
 </style></head>
 <body>
 <canvas id="c" width="540" height="960"></canvas>
+
+<div id="inappbanner" class="inapp" role="status"><p>You're in an app browser, so downloads are blocked. Tap ••• or the globe and choose Open in Safari.</p><button type="button" aria-label="Dismiss">&times;</button></div>
 
 <div id="landing">
   <div class="card glass">
@@ -118,6 +138,7 @@
 
 <div id="dlpanel" class="glass" role="dialog" aria-label="Download video">
   <div class="ttl"><span>Download video + audio</span><button id="dlclose" aria-label="Close">&times;</button></div>
+  <div id="inapppanel" class="inapp" role="status"><p>You're in an app browser, so downloads are blocked. Tap ••• or the globe and choose Open in Safari.</p><button type="button" aria-label="Dismiss">&times;</button></div>
   <div class="dlbtns" id="dlchoose">
     <button id="recfull" class="primary">Record Full Track</button>
     <button id="rechere" class="sec">Record From Here</button>
@@ -126,7 +147,8 @@
     <button id="recstop" class="stop">Stop &amp; Save</button>
   </div>
   <p id="dlmsg">Recording happens in real time while the track plays. Keep this tab visible.</p>
-  <a id="dlshare" target="_blank" rel="noopener">Open / Share video</a>
+  <a id="dlshare" href="#" role="button">Open / Share video</a>
+  <p id="dlshareerr" role="alert"></p>
 </div>
 
 <div id="pwmodal" role="dialog" aria-modal="true" aria-label="Download password">
@@ -137,6 +159,14 @@
     <p id="pwerr" aria-live="polite"></p>
     <div class="pwrow"><button type="button" class="cancel" id="pwcancel">Cancel</button><button type="submit" class="primary" id="pwok">Unlock</button></div>
   </form>
+</div>
+<div id="shareoverlay" role="dialog" aria-modal="true" aria-label="Save video">
+  <div class="top"><div id="shareoverlayinfo"></div><button type="button" id="shareoverlayclose" aria-label="Close">Close</button></div>
+  <video id="shareoverlayvideo" controls playsinline webkit-playsinline preload="metadata"></video>
+  <p id="shareoverlayhint">Press and hold the video to save</p>
+  <p id="shareoverlaysub">On iPhone, fullscreen video also offers a share icon.</p>
+  <p id="shareoverlayerr" role="alert"></p>
+  <a id="shareoverlaydl" download>Download video</a>
 </div>
 <input id="file2" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.ogg" hidden>
 
@@ -380,7 +410,7 @@ function setUnlocked(){ memUnlocked = true; try { sessionStorage.setItem(DL_KEY,
 
 const dlPanel = $('dlpanel'), pwModal = $('pwmodal');
 function dlMsg(msg, err=false){ const m = $('dlmsg'); m.textContent = msg; m.classList.toggle('err', !!err); if (msg && !dlPanel.classList.contains('on') && recording) $('recbadge').title = msg; }
-function openDlPanel(){ dlPanel.classList.add('on'); hudPinned = recording; showHud(true); }
+function openDlPanel(){ $('inapppanel').classList.toggle('on', inAppBrowser); dlPanel.classList.add('on'); hudPinned = recording; showHud(true); }
 function closeDlPanel(){ if (recording) return; dlPanel.classList.remove('on'); hudPinned = false; showHud(); }
 function openPw(){
   $('pw').value = ''; $('pwerr').textContent = '';
@@ -403,6 +433,83 @@ $('pwform').addEventListener('submit', async e => {
   const h = await sha256Hex(v);
   if (h === DL_HASH){ setUnlocked(); closePw(); openDlPanel(); }
   else { $('pwerr').textContent = 'Wrong password. Please try again.'; $('pw').value = ''; $('pw').focus(); }
+});
+
+// ---------- in-app browser notice and video sharing ----------
+const inAppBrowser = (() => {
+  const ua = navigator.userAgent || '';
+  if (/YouTube|GSA|FBAN|FBAV|Instagram|TikTok|musical_ly|Snapchat|Twitter/i.test(ua) || /line\//i.test(ua)) return true;
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const webkit = /AppleWebKit/i.test(ua);
+  return ios && webkit && !ua.includes('Safari/') && !/CriOS|FxiOS|EdgiOS/i.test(ua);
+})();
+$('inappbanner').classList.toggle('on', inAppBrowser);
+for (const id of ['inappbanner', 'inapppanel']) {
+  $(id).querySelector('button').addEventListener('click', () => $(id).classList.remove('on'));
+}
+
+let lastExport = null;
+function fmtSize(n){ return (n / 1048576).toFixed(1) + ' MB'; }
+function setShareError(text){ $('dlshareerr').textContent = text; $('shareoverlayerr').textContent = text; }
+function closeShareOverlay(){
+  const ov = $('shareoverlay'), v = $('shareoverlayvideo');
+  if (!ov) return;
+  ov.classList.remove('on');
+  if (v.hasAttribute('src')){ v.pause(); v.removeAttribute('src'); v.load(); }
+}
+function showShareOverlay(e){
+  const name = (e && e.name) || 'Error';
+  const message = (e && e.message) || String(e || 'Unknown error');
+  const text = 'Could not share the video: ' + name + ': ' + message;
+  setShareError(text);
+  if (!lastExport) return;
+  const size = fmtSize(lastExport.blob.size);
+  $('shareoverlayinfo').textContent = lastExport.filename + ' (' + size + ')';
+  const v = $('shareoverlayvideo');
+  v.setAttribute('src', lastExport.url);
+  const link = $('shareoverlaydl');
+  link.setAttribute('href', lastExport.url);
+  link.setAttribute('download', lastExport.filename);
+  link.textContent = 'Download video (' + size + ')';
+  $('shareoverlay').classList.add('on');
+}
+$('shareoverlayclose').addEventListener('click', closeShareOverlay);
+$('shareoverlayvideo').addEventListener('error', () => {
+  const v = $('shareoverlayvideo');
+  if (!$('shareoverlay').classList.contains('on') || !v.error) return;
+  const prev = $('shareoverlayerr').textContent;
+  const text = 'Video playback error: MediaError ' + v.error.code + ': ' + (v.error.message || 'This browser could not play the video. Use the download link instead.');
+  $('shareoverlayerr').textContent = prev ? prev + ' ' + text : text;
+});
+
+$('dlshare').addEventListener('click', e => {
+  e.preventDefault();
+  setShareError('');
+  try {
+    if (!lastExport){ const err = new Error('No recorded video is available. Record a video first.'); err.name = 'NotFoundError'; throw err; }
+    const baseType = (lastExport.mime || lastExport.blob.type || '').split(';')[0].trim();
+    const type = baseType || (lastExport.filename.endsWith('.mp4') ? 'video/mp4' : 'video/webm');
+    const file = new File([lastExport.blob], lastExport.filename, { type });
+    if (typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })){
+      // Called synchronously inside the tap so the browser keeps the user gesture.
+      Promise.resolve(navigator.share({ files: [file], title: lastExport.filename })).catch(err => {
+        if (err && err.name === 'AbortError') return;
+        showShareOverlay(err);
+      });
+      return;
+    }
+    const err = new Error('This browser does not support sharing video files. Save it from the video preview below.');
+    err.name = 'NotSupportedError';
+    showShareOverlay(err);
+  } catch (err) {
+    if (err && err.name === 'AbortError') return;
+    showShareOverlay(err);
+  }
+});
+window.addEventListener('pagehide', () => {
+  closeShareOverlay();
+  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+  lastBlobUrl = null; lastExport = null;
 });
 
 // recording state
@@ -483,18 +590,21 @@ function saveRecording(){
   const ext = /mp4/i.test(type) ? 'mp4' : 'webm';
   const base = (trackName || 'track').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'track';
   const filename = base + '-visualizer.' + ext;
+  closeShareOverlay();
   if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
   lastBlobUrl = URL.createObjectURL(blob);
+  lastExport = { blob, filename, mime: type, url: lastBlobUrl };
   const a = document.createElement('a');
   a.href = lastBlobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
   document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
   const share = $('dlshare'); share.href = lastBlobUrl; share.classList.add('on');
-  share.textContent = 'Open / Share video (' + filename + ')';
+  share.textContent = 'Open / Share video (' + filename + ', ' + fmtSize(blob.size) + ')';
+  setShareError('');
   dlMsg('Saved ' + filename + ' (' + (blob.size / 1048576).toFixed(1) + ' MB). If the download did not start, use "Open / Share video" and save it from there.');
   window.__stage1Export = { blob, filename, mime: type, size: blob.size, url: lastBlobUrl };
   openDlPanel();
 }
-function resetExportUi(){ if (recording) return; $('dlshare').classList.remove('on'); dlMsg('Recording happens in real time while the track plays. Keep this tab visible.'); }
+function resetExportUi(){ if (recording) return; closeShareOverlay(); setShareError(''); $('dlshare').classList.remove('on'); dlMsg('Recording happens in real time while the track plays. Keep this tab visible.'); }
 $('recfull').addEventListener('click', () => startRecording(true));
 $('rechere').addEventListener('click', () => startRecording(false));
 $('recstop').addEventListener('click', () => finishRecording('manual'));
