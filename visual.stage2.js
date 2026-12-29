@@ -1585,28 +1585,68 @@ vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 
     col = mix(col, min(segCol, vec3(0.95)), mask * ringVis);
   }
 
-  // pass 5: same 30 silver/gold streaks on the ring-gate pass-through edge
-  {
-    float edgeR = bigInner;
-    float seg = (ta / TAU + 0.5) * 30.0;
-    float sidL = floor(seg);
-    float sfL = abs(fract(seg) - 0.5);
-    float halfW = 0.055;
-    float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
-    float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
-    float lenL = max(edgeR * 0.10, 7.0 * px);
-    float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - edgeR));
-    float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - edgeR));
-    float gold = mod(sidL, 2.0);
-    vec3 lineC = mix(vec3(0.86, 0.89, 0.94), vec3(1.00, 0.78, 0.32), gold);
-    float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(ta * 6.0 - t * 2.4 + sidL * 0.7));
-    float visL = smoothstep(0.20, 0.42, uGate) * smoothstep(0.012, 0.030, edgeR) * (1.0 - smoothstep(0.92, 1.0, uGate));
-    col += lineC * angGlow * radGlow * 0.28 * shimmer * visL;
-    col = mix(col, min(lineC * (1.15 + 0.45 * shimmer), vec3(1.0)), angCore * radCore * 0.92 * visL);
-  }
+  // pass 8: radial streaks removed; tube-locked rim rings are drawn in burningSky()
 
   float pinR = 0.025 * shortSide;
   col *= smoothstep(pinR * 0.40, pinR, rp);
+  return col;
+}
+
+// ---- Stage 3a pass 8: concentric metal rings hugging the outside of the transition rim ----
+// Rings sit at fixed depths in tube space: log-radius = travel + k*spacing, so they move outward
+// exactly with the wall pattern (never faster) and stay round in the bent tube's own coordinates.
+vec3 applyRimRings(vec3 col, vec2 tubeP, float rimR, float travelLog, float vis) {
+  float rp = length(tubeP);
+  float px = 1.0 / res.y;
+  if (vis <= 0.001 || rimR < 0.010) return col;
+  if (rp < rimR - 3.0 * px || rp > rimR * 1.62 + 10.0 * px) return col;
+  float kick = uBsB.x;
+  float ta = atan(tubeP.y, tubeP.x);
+  const float SP = 0.1045;                 // log-radius spacing -> ~4-5 rings inside [rim, 1.6 rim]
+  float lr = log(max(rp, 1e-5));
+  float u = (lr - travelLog) / SP;
+  float k0 = floor(u);
+  // band mask: nothing inside the rim; quick fade-in just outside it; fade out toward 1.6x rim
+  float bandIn = smoothstep(rimR - 0.5 * px, rimR + 2.5 * px, rp);
+  float bandOut = 1.0 - smoothstep(rimR * 1.46, rimR * 1.60, rp);
+  float band = bandIn * bandOut * vis;
+  if (band <= 0.001) return col;
+  float bgL = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  float bright = smoothstep(0.16, 0.40, bgL);
+  float lift = 1.0 + 0.45 * kick;
+  float darkA = 0.0;
+  vec3 haloSum = vec3(0.0);
+  vec3 coreC = vec3(0.0);
+  float coreA = 0.0;
+  for (int i = -6; i <= 7; i++) {
+    float k = k0 + float(i);
+    float rk = exp(travelLog + k * SP);
+    if (rk < rimR * 0.995 || rk > rimR * 1.61) continue;
+    float dpx = abs(rp - rk) / px;
+    if (dpx > 11.0) continue;
+    float isGold = mod(k, 2.0);
+    // metal colours (linear-ish display values): gold (255,200,90), silver (215,225,240)
+    vec3 cCore = mix(vec3(0.700, 0.800, 0.980), vec3(1.000, 0.720, 0.240), isGold);
+    vec3 cHalo = mix(vec3(0.50, 0.64, 0.95), vec3(1.000, 0.52, 0.12), isGold);   // cool chrome vs warm amber
+    // silver: sharp specular glint travelling around the ring (kept cool, never pure white)
+    float gl = pow(max(cos(ta * 2.0 - t * 1.6 + k * 1.3), 0.0), 22.0);
+    cCore = mix(cCore, vec3(0.90, 0.95, 1.00), gl * (1.0 - isGold) * 0.45);
+    cCore = mix(cCore, vec3(1.00, 0.86, 0.45), gl * isGold * 0.30);
+    float core = 1.0 - smoothstep(0.55, 1.30, dpx);          // crisp ~2 px core
+    float halo = exp(-dpx * dpx / (2.0 * 3.2 * 3.2)) * (1.0 - smoothstep(6.0, 10.0, dpx));
+    float outline = smoothstep(0.9, 1.6, dpx) * (1.0 - smoothstep(2.2, 3.0, dpx));
+    darkA = max(darkA, outline);
+    haloSum += cHalo * halo * 0.55;
+    if (core > coreA) { coreA = core; coreC = cCore; }
+  }
+  // dark ~1 px outline under the rings on bright scenes so gold/silver read against stained glass
+  col *= 1.0 - 0.78 * darkA * bright * band;
+  // halo: additive in the ring's own colour, capped
+  col += min(haloSum, vec3(0.85)) * band * lift * mix(1.0, 1.15, bright);
+  // core: opaque metal colour (reads as metal, not a white add), slightly lifted on kicks
+  vec3 coreOut = coreC * (1.0 + 0.12 * kick);
+  coreOut /= max(1.0, max(coreOut.r, max(coreOut.g, coreOut.b)));   // kick lift keeps the metal hue
+  col = mix(col, coreOut, coreA * band);
   return col;
 }
 
@@ -1720,31 +1760,26 @@ vec3 burningSky(){
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
       float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
       col = mix(cOut, cIn, edge);
-      // pass 5: 30 thin silver/gold radial streaks around the aperture edge (no blended rim line)
-      float rimAng = atan(tubeP.y, tubeP.x);
-      float seg = (rimAng / TAU + 0.5) * 30.0;
-      float sidL = floor(seg);
-      float sfL = abs(fract(seg) - 0.5);
-      float halfW = 0.055;                       // angular half-width in segment units
-      float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
-      float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
-      float lenL = max(pRad * 0.16, 12.0 * px);   // streaks scale with the aperture
-      float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - pRad));
-      float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - pRad));
-      float gold = mod(sidL, 2.0);
-      vec3 silver = vec3(0.86, 0.89, 0.94);
-      vec3 goldC = vec3(1.00, 0.78, 0.32);
-      vec3 lineC = mix(silver, goldC, gold);
-      float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(rimAng * 6.0 - t * 2.4 + sidL * 0.7));
-      float visL = smoothstep(0.012, 0.030, pRad);
-      col += lineC * angGlow * radGlow * 0.55 * shimmer * visL;
-      col = mix(col, min(lineC * (1.35 + 0.55 * shimmer), vec3(1.15)), angCore * radCore * visL);
     }
   } else {
     col = outChrome
       ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
       : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                        wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0, uBsN.z);
+  }
+
+  // pass 8: tube-locked concentric gold/silver rings in the band [rim, 1.6 rim] outside the transition edge
+  if (uBsP0.x > 1.5) {
+    float uG8 = uBsM.z;
+    float bigIn8 = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uG8 - 0.12) / 0.88, 0.0, 1.0), 1.55));
+    float rim8 = bigIn8 + 0.24 * bigIn8 / 0.76;   // outer edge of the final big ring
+    float vis8 = smoothstep(0.22, 0.40, uG8) * (1.0 - smoothstep(0.90, 1.0, uG8));
+    float trv8 = outChrome ? gChromeTravel * (2.45 / 5.2) : gTravel;
+    col = applyRimRings(col, tubeP, rim8, trv8, vis8);
+  } else if (uBsP0.x > 0.5) {
+    float vis8 = smoothstep(0.010, 0.026, uBsP0.y);
+    float trv8 = outChrome ? gChromeTravel * (2.45 / 5.2) : gTravel;
+    col = applyRimRings(col, tubeP, uBsP0.y, trv8, vis8);
   }
 
   // filmic shoulder: no flat clip
