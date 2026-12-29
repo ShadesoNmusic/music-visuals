@@ -1183,40 +1183,41 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
   return col * dimScale;
 }
 
-// ---- Stage 3a: Chrome 3D block tunnel (cheap 2.5D relief + neighbour light blocks) ----
+// ---- Stage 3a pass 2: pitch-black chrome block tunnel, small intense lights, wide coloured spill ----
 float cbHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
+const float CB_LIT = 0.974;          // ~2.6% emissive light blocks
 
 vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt) {
   float hl = cbHash(id + vec2(19.31, 7.13));
-  if (hl > 0.945) {                             // ~5.5% emissive light blocks
+  if (hl > CB_LIT) {
     float hc = cbHash(id * 2.17 + vec2(41.7, 13.9));
     vec3 lc;
     float pulse;
-    if (hc < 0.36) {
-      lc = vec3(1.00, 0.06, 0.11);              // vivid crimson red
-      pulse = 1.15 + 0.55 * kick;
-    } else if (hc < 0.66) {
-      lc = vec3(0.03, 0.80, 1.00);              // electric cyan
-      pulse = 1.15 + 0.55 * snare + 0.25 * kick;
-    } else if (hc < 0.82) {
-      lc = vec3(0.95, 0.97, 1.00);              // crisp chrome white LED
-      pulse = 1.05 + 0.40 * hat + 0.30 * kick;
+    if (hc < 0.34) {
+      lc = vec3(1.00, 0.05, 0.08);              // red
+      pulse = 1.00 + 0.45 * kick;
+    } else if (hc < 0.64) {
+      lc = vec3(0.02, 0.82, 1.00);              // cyan
+      pulse = 1.00 + 0.45 * snare + 0.20 * kick;
+    } else if (hc < 0.80) {
+      lc = vec3(0.90, 0.94, 1.00);              // white
+      pulse = 0.95 + 0.35 * hat + 0.25 * kick;
     } else if (hc < 0.94) {
-      lc = vec3(0.12, 0.34, 1.00);              // electric blue
-      pulse = 1.15 + 0.50 * snare;
+      lc = vec3(0.10, 0.28, 1.00);              // blue
+      pulse = 1.00 + 0.45 * snare;
     } else {
-      lc = vec3(1.00, 0.48, 0.06);              // rare small orange light
-      pulse = 1.10 + 0.45 * kick;
+      lc = vec3(1.00, 0.45, 0.05);              // rare orange
+      pulse = 1.00 + 0.40 * kick;
     }
     return lc * pulse;
   }
-  // Hat-driven small white flickers (~3.2% of cells when hat hits)
+  // Hat-driven small white flickers
   if (hat > 0.18) {
     float tf = floor(tt * 16.0);
     float hf = cbHash(id + vec2(tf * 3.7, tf * 7.1));
-    if (hf > 0.968) return vec3(0.92, 0.95, 1.00) * (0.90 * hat);
+    if (hf > 0.975) return vec3(0.92, 0.95, 1.00) * (0.80 * hat);
   }
   return vec3(0.0);
 }
@@ -1230,89 +1231,122 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   float aCoord = (ta / TAU + 0.5) * NCOL;
   float zCoord = lzE * 5.2 + gTravel * 2.45;
 
-  // 6-step front-to-back 2.5D extrusion height-field (strong parallax, darker side faces, zero raymarch)
+  // 8-step front-to-back 2.5D extrusion: deep relief, tall protrusions and deep recesses
   bool hit = false;
   bool isSide = false;
   vec2 hitId = vec2(0.0);
   vec2 hitF = vec2(0.0);
   float hitH = 0.0;
   vec2 prevId = vec2(-9999.0);
+  float prevStep = 0.0;
 
-  for (int s = 0; s < 6; s++) {
-    float hTest = 0.93 - float(s) * 0.165;
-    float zOff = -0.56 * hTest;                 // dramatic inward extrusion parallax
+  for (int s = 0; s < 8; s++) {
+    float fs = float(s);
+    float hTest = 0.97 - fs * 0.125;            // 0.97 .. 0.095
+    float zOff = -1.05 * hTest;                 // deeper parallax than pass 1 (0.56)
     vec2 gPos = vec2(aCoord, zCoord + zOff);
     vec2 cid = floor(gPos);
     cid.x = mod(cid.x, NCOL);
     vec2 cf = fract(gPos) - 0.5;
     float h = cbHash(cid + vec2(3.17, 11.41));
-    float isLit = step(0.945, cbHash(cid + vec2(19.31, 7.13)));
-    // ~20% deep black gaps between uneven protruding panels (lit cells always protrude!)
-    if (h < 0.20 && isLit < 0.5) h = 0.02;
-    else h = max(0.20 + 0.80 * ((h - 0.20) / 0.80), 0.62 * isLit);
-    float hEff = clamp(h + 0.06 * kick * h, 0.02, 0.99);
-    if (hEff >= hTest && abs(cf.x) < 0.37 && abs(cf.y) < 0.33) {
+    float isLit = step(CB_LIT, cbHash(cid + vec2(19.31, 7.13)));
+    // height distribution: ~22% deep recesses, rest spread from low to tall, squared for variance
+    float hh = clamp((h - 0.22) / 0.78, 0.0, 1.0);
+    hh = 0.10 + 0.90 * hh * hh * (3.0 - 2.0 * hh) * (0.55 + 0.45 * hh);
+    if (h < 0.22 && isLit < 0.5) hh = 0.02;
+    hh = max(hh, 0.55 * isLit);                 // lights sit on protruding blocks
+    float hEff = clamp(hh + 0.04 * kick * hh, 0.02, 0.99);
+    if (hEff >= hTest && abs(cf.x) < 0.40 && abs(cf.y) < 0.36) {
       hit = true;
       hitId = cid;
       hitF = cf;
       hitH = hEff;
-      isSide = (s > 0 && abs(cid.x - prevId.x) < 0.5 && abs(cid.y - prevId.y) < 0.5);
+      // side wall = this hit is below the block's own top (layer terraces otherwise read as stripes)
+      isSide = (hEff - hTest) > 0.07;
       break;
     }
     prevId = cid;
   }
 
-  vec3 col = vec3(0.003, 0.004, 0.006);         // pitch-dark wall gaps
+  vec3 col = vec3(0.002, 0.0025, 0.0035);       // pitch-black wall gaps
   if (hit) {
     vec3 selfLight = cbLightCol(hitId, kick, snare, hat, t);
-    float bx = 0.37 - abs(hitF.x);
-    float by = 0.33 - abs(hitF.y);
+    float bx = 0.40 - abs(hitF.x);
+    float by = 0.36 - abs(hitF.y);
     float edgeDist = min(bx, by);
-    float bev = 1.0 - smoothstep(0.0, 0.085, edgeDist);
-    vec2 nxy = vec2(sign(hitF.x) * smoothstep(0.22, 0.37, abs(hitF.x)),
-                    sign(hitF.y) * smoothstep(0.18, 0.33, abs(hitF.y)));
-    if (isSide) nxy = normalize(nxy + vec2(0.0, 0.92)) * 0.92;
-    vec3 Nm = normalize(vec3(nxy * 0.82, isSide ? 0.42 : 1.0));
-    vec3 Hk = uBsKey.xyz;
-    float spK = pow(max(dot(Nm, Hk), 0.0), 18.0);
-    float spH = pow(max(Nm.z, 0.0), 22.0);
-    float env = 0.5 + 0.5 * sin(8.0 * Nm.x + 5.0 * Nm.y + 2.0 * ta + 2.3 * lzE);
+    // crisp bevel band just inside the block edge
+    float bev = (1.0 - smoothstep(0.012, 0.060, edgeDist)) * (isSide ? 0.15 : 1.0);
+    vec2 nxy = vec2(sign(hitF.x) * smoothstep(0.26, 0.40, abs(hitF.x)),
+                    sign(hitF.y) * smoothstep(0.22, 0.36, abs(hitF.y)));
+    if (isSide) nxy = normalize(nxy + vec2(0.0, 0.95)) * 0.95;
+    vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.40 : 1.0));
 
-    // Dark gunmetal chrome with bright silver specular glints on extruded front faces, darker side faces
-    float hShade = 0.38 + 0.92 * hitH * hitH;
-    vec3 base = (isSide ? vec3(0.018, 0.022, 0.028) : vec3(0.072, 0.082, 0.098)) * hShade;
-    float specBase = (spK * 0.62 + spH * 0.42 + env * 0.28) * (isSide ? 0.30 : 0.95);
-    specBase *= (0.85 + 0.55 * kick + 0.30 * snare + 0.30 * tension);
-    col = base + vec3(0.86, 0.91, 0.98) * specBase * 0.58 + vec3(0.52, 0.58, 0.68) * bev * (isSide ? 0.14 : 0.46);
+    // base albedo ~0.04-0.08, darker on side faces and in recesses; no ambient lift
+    float hShade = 0.55 + 0.45 * hitH;
+    vec3 albedo = (isSide ? vec3(0.030, 0.033, 0.040) : vec3(0.055, 0.060, 0.072)) * hShade;
+
+    // faint key specular so chrome reads only where it catches light
+    vec3 Hk = uBsKey.xyz;
+    float keySpec = pow(max(dot(Nm, Hk), 0.0), 40.0) * (isSide ? 0.10 : 0.22);
+    col = albedo * 0.10 + vec3(0.70, 0.76, 0.86) * keySpec * 0.35;
+
+    // accumulate coloured light from a 9x7 neighbour window (radius ~4 blocks), early-out on unlit cells
+    vec3 irr = vec3(0.0);        // diffuse irradiance
+    vec3 specC = vec3(0.0);      // coloured chrome reflection
+    float bevelLit = 0.0;
+    for (int dy = -3; dy <= 3; dy++) {
+      for (int dx = -4; dx <= 4; dx++) {
+        vec2 nid = vec2(mod(hitId.x + float(dx) + NCOL, NCOL), hitId.y + float(dy));
+        float lh = cbHash(nid + vec2(19.31, 7.13));
+        bool cand = lh > CB_LIT;
+        if (!cand && hat > 0.18) {
+          float tf = floor(t * 16.0);
+          cand = cbHash(nid + vec2(tf * 3.7, tf * 7.1)) > 0.975;
+        }
+        if (!cand) continue;
+        vec3 lc = cbLightCol(nid, kick, snare, hat, t);
+        if (dot(lc, vec3(1.0)) < 0.01) continue;
+        // offset from this pixel's position inside its cell to the neighbour light centre
+        vec2 off = vec2(float(dx), float(dy)) - hitF * vec2(1.0, 1.0);
+        float d2 = dot(off * vec2(1.0, 1.05), off * vec2(1.0, 1.05));
+        // inverse-square falloff, windowed to zero at ~4.5 blocks
+        float fall = 1.0 / (1.0 + 0.32 * d2);
+        fall *= 1.0 - smoothstep(14.0, 22.0, d2);
+        vec3 Ldir = normalize(vec3(off, 0.55 + 0.35 * (1.0 - hitH)));
+        float ndl = max(dot(Nm, Ldir), 0.0);
+        vec3 Hn = normalize(Ldir + vec3(0.0, 0.0, 1.0));
+        float sp = pow(max(dot(Nm, Hn), 0.0), 24.0);
+        float sideK = isSide ? 0.55 : 1.0;
+        irr += lc * fall * (0.22 + 0.78 * ndl) * sideK;
+        specC += lc * fall * sp * (isSide ? 0.8 : 1.6);
+        bevelLit += dot(lc, vec3(0.333)) * fall;
+      }
+    }
+    float flare = 1.0 + 1.6 * kick + 0.5 * snare;
+    // coloured pools on the chrome faces
+    col += albedo * irr * 30.0;
+    col += irr * 0.16 * (isSide ? 0.55 : 1.0);
+    // chrome reflections of the light colours, flaring on kicks
+    col += specC * 0.62 * flare;
+    // crisp bevel edges catch the coloured light
+    vec3 bevTint = irr / max(dot(irr, vec3(0.333)) * 3.0, 1e-3);
+    col += mix(vec3(0.55, 0.60, 0.70), bevTint, 0.75) * bev * min(bevelLit * 1.6, 1.2) * (0.55 + 0.45 * flare * 0.5) * (isSide ? 0.6 : 1.0);
 
     if (dot(selfLight, vec3(1.0)) > 0.01) {
-      float coreMask = smoothstep(0.0, 0.055, edgeDist);
-      vec3 core = mix(selfLight, vec3(0.95, 0.96, 0.98), 0.20 * coreMask);
-      col = mix(col * 0.5, min(core, vec3(0.95)), 0.96 * coreMask + 0.50 * (1.0 - coreMask));
-    } else {
-      // 5x3 neighbour-cell coloured light reflections onto adjacent chrome blocks
-      vec3 nDiff = vec3(0.0), nSpec = vec3(0.0);
-      for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -2; dx <= 2; dx++) {
-          if (dx == 0 && dy == 0) continue;
-          vec2 nid = vec2(mod(hitId.x + float(dx) + NCOL, NCOL), hitId.y + float(dy));
-          vec3 lc = cbLightCol(nid, kick, snare, hat, t);
-          if (dot(lc, vec3(1.0)) > 0.01) {
-            vec2 off = vec2(float(dx), float(dy) * 1.10);
-            float d2 = dot(off, off);
-            float fall = exp(-d2 * 0.46);
-            vec3 Ldir = normalize(vec3(off, 0.72));
-            vec3 Hn = normalize(Ldir + vec3(0.0, 0.0, 1.0));
-            float ndl = max(dot(Nm, Ldir), 0.0);
-            float nsp = pow(max(dot(Nm, Hn), 0.0), 12.0);
-            nDiff += lc * fall * (0.50 + 0.60 * ndl);
-            nSpec += lc * fall * nsp * (isSide ? 0.65 : 1.35);
-          }
-        }
-      }
-      col += nDiff * (isSide ? 0.52 : 0.88) + nSpec * 1.05;
+      // small intense emissive core inside the block: near-white centre, saturated colour at edge
+      vec2 q = hitF / vec2(0.40, 0.36);
+      float dc = length(q);
+      float core = 1.0 - smoothstep(0.20, 0.36, dc);
+      float halo = 1.0 - smoothstep(0.36, 0.70, dc);
+      vec3 body = albedo * 0.6 + albedo * irr * 6.0 + specC * 0.4 * flare;
+      vec3 lamp = selfLight * (0.55 + 0.45 * halo) * halo;
+      lamp = mix(lamp * 1.35, vec3(1.0) * (1.25 + 0.30 * kick), core * 0.95);
+      col = mix(body, lamp, max(core, halo * 0.85));
+      col += selfLight * bev * 0.25;
     }
-    col *= smoothstep(0.0, 0.015, edgeDist);
+    // dark seam between blocks (front faces only; side faces stay solid, no layer banding)
+    if (!isSide) col *= smoothstep(0.0, 0.012, edgeDist);
+    else col *= 0.42;
   }
 
   if (bendL > 1e-5) {
@@ -1323,10 +1357,16 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   }
 
   col *= 1.0 - 0.55 * inhale;
-  col = min(col, vec3(0.95));
+  // soft knee on chrome so lit faces stay dark coloured metal instead of pale tiles; light cores stay intense
+  {
+    float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float knee = 1.0 / (1.0 + 1.35 * max(lum - 0.16, 0.0));
+    knee = mix(knee, 1.0, smoothstep(0.50, 0.78, lum));   // keep small light cores intense
+    col *= knee;
+  }
 
   float rp = length(tubeP);
-  float dim = exp(-0.18 * max(lzE - 1.80, 0.0));
+  float dim = exp(-0.30 * max(lzE - 1.55, 0.0));
   float pinR = 0.025 * shortSide;
   float pin = smoothstep(pinR * 0.40, pinR, rp);
   return col * dim * pin * dimScale;
