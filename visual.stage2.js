@@ -1302,10 +1302,30 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     float by = 0.36 - abs(hitF.y);
     float edgeDist = min(bx, by);
     // crisp bevel band just inside the block edge
-    float bev = (1.0 - smoothstep(0.012, 0.060, edgeDist)) * (isSide ? 0.15 : 1.0);
     vec2 nxy = vec2(sign(hitF.x) * smoothstep(0.26, 0.40, abs(hitF.x)),
                     sign(hitF.y) * smoothstep(0.22, 0.36, abs(hitF.y)));
-    if (isSide) nxy = normalize(nxy + vec2(0.0, 0.95)) * 0.95;
+    // pass 4: classify the side from the block's own top footprint (analytic, independent of the relief step).
+    // The top sits at depth offset -1.05*hitH. A hit that lands inside that footprint is the top face;
+    // a hit outside it is a side wall, and the side is the top edge the pixel lies beyond.
+    // local position of this pixel in the hit block's own top footprint (origin = block centre),
+    // so a side whose top has shifted into the neighbouring depth cell is still measured against its own block
+    vec2 topPos = vec2(aCoord, zCoord - 1.05 * hitH);
+    float dxA = topPos.x - hitId.x;
+    dxA -= NCOL * floor(dxA / NCOL + 0.5);          // wrap angular difference to [-NCOL/2, NCOL/2]
+    vec2 fTop = vec2(dxA, topPos.y - hitId.y) - 0.5;
+    bool sameTop = abs(fTop.x) < 0.5 && abs(fTop.y) < 0.5;
+    float ox = abs(fTop.x) - 0.40;
+    float oy = abs(fTop.y) - 0.36;
+    bool onTop = sameTop && ox < 0.0 && oy < 0.0;
+    bool sideGeom = hit && !onTop;
+    // keep pass 3's step classification for which pixels are darkened as sides, so overall brightness stays put
+    if (sideGeom) {
+      // analytic side-face normal: outward across the top edge this side belongs to.
+      // angular edge -> normal around the tube; depth edge -> normal along the tunnel. Constant per side.
+      vec2 nSide = ox > oy ? vec2(sign(fTop.x), 0.0) : vec2(0.0, sign(fTop.y));
+      nxy = nSide * 0.85;
+    }
+    float bev = (1.0 - smoothstep(0.012, 0.060, edgeDist)) * (isSide ? 0.15 : 1.0);
     vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.40 : 1.0));
 
     // base albedo ~0.04-0.08, darker on side faces and in recesses; no ambient lift
@@ -1379,7 +1399,7 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     }
     // dark seam between blocks (front faces only; side faces stay solid, no layer banding)
     if (!isSide) col *= smoothstep(0.0, 0.012, edgeDist);
-    else col *= 0.42 * (1.0 - 0.30 * sideV);
+    else col *= 0.46;   // pass 4: uniform side shade (step-dependent sideV gradient removed)
   }
 
   if (bendL > 1e-5) {
@@ -1403,6 +1423,43 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     vec2 op = scrP - vec2(-0.34, 0.40) * shortSide;
     float og = exp(-dot(op, op) * 9.0);
     col += vec3(1.00, 0.46, 0.10) * og * 0.055;
+  }
+
+  // ---- pass 4: star-field layer on a virtual cylinder outside the walls ----
+  // Shadow: tunnel 3 m wide (R = 1.5 m), dots 1 m outside the walls -> R_outer = 2.5 m = 1.667 R
+  {
+    float gapMask = hit ? (1.0 - smoothstep(0.03, 0.14, hitH)) : 1.0;
+    if (gapMask > 0.002) {
+      const float R_OUT = 1.667;
+      float zOut = tubeZ * R_OUT;                       // same view ray, outer cylinder
+      float lzOut = log(max(zOut, 1e-3));
+      float taO = atan(uvBase.y, uvBase.x);             // same bent centreline + banking + spin as the walls
+      const float SA = 46.0;                            // angular cells
+      const float SZ = 7.5;                             // depth cells per log unit
+      vec2 sp = vec2((taO / TAU + 0.5) * SA, lzOut * SZ + gTravel * (2.45 * SZ / 5.2));
+      vec2 sid = floor(sp);
+      sid.x = mod(sid.x, SA);
+      float hs = cbHash(sid + vec2(11.3, 27.9));
+      // density rises with depth so points converge toward the centre
+      float dens = mix(0.80, 0.42, smoothstep(0.2, 3.0, lzOut));
+      if (hs > dens) {
+        vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
+        vec2 d = fract(sp) - jit;
+        // screen-space size: distance in pixels
+        vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
+        vec2 dpx = d / max(fw, vec2(1e-5));
+        float rpx = length(dpx);
+        float core = 1.0 - smoothstep(0.55, 1.45, rpx);  // ~1-2 px core, anti-aliased
+        float hc = cbHash(sid + vec2(17.1, 5.5));
+        vec3 tint = hc < 0.30 ? vec3(0.70, 0.92, 1.00) : hc < 0.52 ? vec3(1.00, 0.78, 0.80) : hc < 0.72 ? vec3(0.78, 0.82, 1.00) : vec3(1.00);
+        float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
+        float bri = (1.25 + 0.45 * kick) * tw;
+        // keep the deep centre black: fade the star layer out toward the pinpoint
+        float rpS = length(tubeP);
+        float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
+        col += tint * core * bri * gapMask * starFade;
+      }
+    }
   }
 
   float rp = length(tubeP);
