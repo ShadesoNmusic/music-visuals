@@ -22,6 +22,7 @@ uniform vec4 uBsH;    /* stage 2: drop palette weights (blue-gold, crimson-ember
 uniform float uBsI;   /* stage 2: beat-stepped lotus rotation (radians, +20 deg per beat) */
 uniform vec2 uBsJ;    /* stage 2b: bend offset of the vanishing point (short-side units; +x right, +y up) */
 uniform float uBsK;   /* stage 2b: verse CCW spin angle (radians, screen CCW) */
+uniform float uBsL;   /* stage 2d: camera roll / banking into turns (radians) */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -924,22 +925,41 @@ vec3 burningSky(){
   wD = clamp(wD + wO*outroHold, 0., 1.);
 
   vec2 uv0 = (gl_FragCoord.xy - .5*res)/res.y;
-  // ---- stage 2c: curved-tunnel bend — depth-dependent centre: near walls (large r) stay put, deep rings curve toward the displaced hole ----
+  // ---- stage 2d: true perspective bent tube ----
   float shortSide = min(res.x, res.y)/res.y;
-  vec2 bendB = uBsJ*shortSide;                  // bend offset of the vanishing point, height units (screen space, +y up)
+  vec2 bendB = uBsJ*shortSide;
   float bendL = length(bendB);
   float bendMag = clamp(bendL/shortSide/0.26, 0., 1.);
   vec2 bendDir = bendL > 1e-5 ? bendB/bendL : vec2(1., 0.);
-  vec2 scrP = uv0;                              // unbent screen position (for shading)
-  if (bendL > 1e-5) {
-    vec2 c = vec2(0.);
-    for (int it = 0; it < 3; it++) {             // fixed-point: centre depends on depth, depth on the centre
-      float rr = length(uv0 - c);
-      // depth weight: ~0 at the near walls / screen edges, -> 1 toward the vanishing point (log-radius depth)
-      float w = 1. - smoothstep(-3.6, -0.62, log(max(rr, 1e-4)));
-      c = bendB*w;
+  vec2 scrP = uv0;
+  { // camera roll / banking into turns
+    float ra = uBsL, rc = cos(ra), rs = sin(ra);
+    uv0 = mat2(rc, -rs, rs, rc)*uv0;
+  }
+  float tubeZ = 1.0;
+  vec2 tubeP = uv0;
+  {
+    const float Rtube = 1.0;
+    float z = Rtube/max(length(uv0), 1e-4);
+    vec2 p = uv0;
+    vec2 bUse = bendB;
+    float bMax = 0.30*shortSide;
+    if (length(bUse) > bMax) bUse *= bMax/length(bUse);
+    for (int it = 0; it < 8; it++) {
+      float g = (z*z)/(z*z + 36.0);
+      p = uv0 - bUse*g;
+      float zn = Rtube/max(length(p), 1e-4);
+      // damped update in log depth: undamped fixed-point oscillates and folds
+      z = exp(mix(log(max(z, 1e-4)), log(max(zn, 1e-4)), 0.5));
     }
-    uv0 = uv0 - c;
+    {
+      float g = (z*z)/(z*z + 36.0);
+      p = uv0 - bUse*g;
+      z = Rtube/max(length(p), 1e-4);
+    }
+    tubeP = p;
+    tubeZ = z;
+    uv0 = p;
   }
   float cs = cos(rot), sn = sin(rot);
   vec2 uv = mat2(cs, -sn, sn, cs)*uv0;
@@ -1022,8 +1042,16 @@ vec3 burningSky(){
   vec3 cIO = mix(ioA, ioB, prof*(0.5 + 0.5*par));
   cIO = mix(cIO, ioSeam, line*0.6);
   // distant embers: sparse warm points drifting, only a few
-  float emb = step(0.992, h21(floor(gl_FragCoord.xy/3.0) + floor(t*2.0)*0.13));
-  cIO += vec3(0.9, 0.40, 0.12)*emb*0.55*smoothstep(0.25, 0.9, r);
+  { // stage 2d: embers live in tube space (angle, depth) so they follow the bend
+    float tz = log(max(tubeZ, 1e-3)) + gTravel;
+    float ta = atan(tubeP.y, tubeP.x);
+    vec2 tc = vec2(ta*7.0, tz*5.0);
+    vec2 cellE = floor(tc);
+    float emb = step(0.985, h21(cellE));
+    vec2 cfE = fract(tc) - 0.5;
+    float dotE = 1. - smoothstep(0.08, 0.32, length(cfE));
+    cIO += vec3(0.9, 0.40, 0.12)*emb*dotE*0.9*smoothstep(0.18, 0.7, r);
+  }
 
   // verse cell
   vec3 cV = mix(vA, vB, prof);
@@ -1160,20 +1188,26 @@ vec3 burningSky(){
   col *= 1.0 + 0.06*low;
   col *= 1.0 - 0.88*outroFade;
   col *= 1.0 + 0.18*wI + 0.55*wK + 1.10*wO*smoothstep(0.15, 0.6, outroFade);   /* v4: lift intro/breakdown/late-outro floor, seams scale with it (stay dark) */
-  // ---- stage 2c: bend shading + depth fog (scaled by bend magnitude; centred tunnel unchanged) ----
+  // ---- stage 2d: bend shading from wall direction vs bend, then strong black depth fog ----
   if (bendL > 1e-5) {
-    float side = dot(scrP - bendB*0.35, bendDir);          // + = side the hole moves toward (inside of the turn)
-    float inner = smoothstep(-0.05, 0.42, side);
-    float outer = smoothstep(0.02, 0.45, -side);
-    float radial = smoothstep(0.04, 0.30, length(uv));
-    float shade = 1.0 - 0.36*bendMag*inner*radial + 0.16*bendMag*outer*radial;
-    // soft rim highlight on the outer wall
-    shade += 0.06*bendMag*outer*smoothstep(0.30, 0.55, length(scrP));
+    vec2 nwall = length(tubeP) > 1e-4 ? tubeP/length(tubeP) : vec2(0.);
+    float side = dot(nwall, bendDir);
+    float inner = smoothstep(-0.15, 0.75, side);
+    float outer = smoothstep(0.15, 0.85, -side);
+    float radial = smoothstep(0.03, 0.28, length(tubeP));
+    float shade = 1.0 - 0.34*bendMag*inner*radial + 0.18*bendMag*outer*radial;
+    shade += 0.08*bendMag*outer*smoothstep(0.28, 0.55, length(scrP));
     col *= shade;
   }
-  { // depth fog: progressive darkening toward the vanishing point, stronger during bends; weaker in drops to avoid mud
-    float fogAmt = (0.10 + 0.32*bendMag) * (1.0 - 0.45*wD);
-    float fog = 1.0 - fogAmt*(1.0 - smoothstep(0.015, 0.26, length(uv)));
+  {
+    float lod = smoothstep(0.012, 0.075, length(tubeP));
+    float fw = fwidth(log(max(tubeZ, 1e-3)));
+    lod *= 1.0 - smoothstep(0.35, 1.2, fw);
+    col = mix(vec3(0.0), col, lod);
+  }
+  {
+    float fogNear = smoothstep(0.010, 0.16, length(tubeP));
+    float fog = fogNear*fogNear;
     col *= fog;
   }
   // filmic shoulder: no flat clip
@@ -1339,7 +1373,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1359,6 +1393,24 @@ export function start(canvas){
       gl.uniform1f(BU.uBsI, bs.lotusRot||0);
       gl.uniform2f(BU.uBsJ, bs.bendX||0, bs.bendY||0);
       gl.uniform1f(BU.uBsK, bs.verseSpin||0);
+      { // stage 2d: eased camera roll from bend velocity
+        const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
+        let acc = 0, wsum = 0;
+        for (let k = -4; k <= 4; k++) {
+          const w = 1 - Math.abs(k)/5;
+          const dt = 1/30;
+          const tA = tq + k*dt, tB = tA + dt;
+          const A = smp(tA), B = smp(tB);
+          const vx = (B[0]-A[0])/dt, vy = (B[1]-A[1])/dt;
+          const cross = A[0]*vy - A[1]*vx;
+          const signed = cross*2.2 + vx*1.3 + vy*1.1;
+          acc += w*signed; wsum += w;
+        }
+        let roll = (acc/Math.max(wsum,1e-6)) * 1.2;
+        const lim = 11*Math.PI/180;
+        roll = Math.max(-lim, Math.min(lim, roll));
+        gl.uniform1f(BU.uBsL, roll);
+      }
     }
     window.__state=D;
     gl.drawArrays(gl.TRIANGLES,0,3); gl.finish();
