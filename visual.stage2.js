@@ -29,6 +29,7 @@ uniform vec4 uBsP0;    /* stage 2g2: aperture (active, radius, dimIn, nextTensio
 uniform vec4 uBsP1;    /* stage 2g2: rim colour (r,g,b) and next wIO */
 uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
 uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
+uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, 0) */
 float gTravel = 0.;
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
 vec3 gSEC = vec3(.62,.96,1.); float gSEW = 0.070; vec3 gINT = vec3(0.); float gITa = 0., gWCa = 0.550, gLD = 0.;   /* v5s: interior tint / white-core amount */
@@ -1182,6 +1183,243 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
   return col * dimScale;
 }
 
+// ---- Stage 3a: Chrome 3D block tunnel (cheap 2.5D relief + neighbour light blocks) ----
+float cbHash(vec2 p) {
+  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt) {
+  float hl = cbHash(id + vec2(19.31, 7.13));
+  if (hl > 0.945) {                             // ~5.5% emissive light blocks
+    float hc = cbHash(id * 2.17 + vec2(41.7, 13.9));
+    vec3 lc;
+    float pulse;
+    if (hc < 0.36) {
+      lc = vec3(1.00, 0.06, 0.11);              // vivid crimson red
+      pulse = 1.15 + 0.55 * kick;
+    } else if (hc < 0.66) {
+      lc = vec3(0.03, 0.80, 1.00);              // electric cyan
+      pulse = 1.15 + 0.55 * snare + 0.25 * kick;
+    } else if (hc < 0.82) {
+      lc = vec3(0.95, 0.97, 1.00);              // crisp chrome white LED
+      pulse = 1.05 + 0.40 * hat + 0.30 * kick;
+    } else if (hc < 0.94) {
+      lc = vec3(0.12, 0.34, 1.00);              // electric blue
+      pulse = 1.15 + 0.50 * snare;
+    } else {
+      lc = vec3(1.00, 0.48, 0.06);              // rare small orange light
+      pulse = 1.10 + 0.45 * kick;
+    }
+    return lc * pulse;
+  }
+  // Hat-driven small white flickers (~3.2% of cells when hat hits)
+  if (hat > 0.18) {
+    float tf = floor(tt * 16.0);
+    float hf = cbHash(id + vec2(tf * 3.7, tf * 7.1));
+    if (hf > 0.968) return vec3(0.92, 0.95, 1.00) * (0.90 * hat);
+  }
+  return vec3(0.0);
+}
+
+vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
+                        float bendL, float bendMag, vec2 bendDir,
+                        float tension, float inhale, float explode, float dimScale) {
+  float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z;
+  float ta = atan(uvBase.y, uvBase.x);
+  const float NCOL = 30.0;
+  float aCoord = (ta / TAU + 0.5) * NCOL;
+  float zCoord = lzE * 5.2 + gTravel * 2.45;
+
+  // 6-step front-to-back 2.5D extrusion height-field (strong parallax, darker side faces, zero raymarch)
+  bool hit = false;
+  bool isSide = false;
+  vec2 hitId = vec2(0.0);
+  vec2 hitF = vec2(0.0);
+  float hitH = 0.0;
+  vec2 prevId = vec2(-9999.0);
+
+  for (int s = 0; s < 6; s++) {
+    float hTest = 0.93 - float(s) * 0.165;
+    float zOff = -0.56 * hTest;                 // dramatic inward extrusion parallax
+    vec2 gPos = vec2(aCoord, zCoord + zOff);
+    vec2 cid = floor(gPos);
+    cid.x = mod(cid.x, NCOL);
+    vec2 cf = fract(gPos) - 0.5;
+    float h = cbHash(cid + vec2(3.17, 11.41));
+    float isLit = step(0.945, cbHash(cid + vec2(19.31, 7.13)));
+    // ~20% deep black gaps between uneven protruding panels (lit cells always protrude!)
+    if (h < 0.20 && isLit < 0.5) h = 0.02;
+    else h = max(0.20 + 0.80 * ((h - 0.20) / 0.80), 0.62 * isLit);
+    float hEff = clamp(h + 0.06 * kick * h, 0.02, 0.99);
+    if (hEff >= hTest && abs(cf.x) < 0.37 && abs(cf.y) < 0.33) {
+      hit = true;
+      hitId = cid;
+      hitF = cf;
+      hitH = hEff;
+      isSide = (s > 0 && abs(cid.x - prevId.x) < 0.5 && abs(cid.y - prevId.y) < 0.5);
+      break;
+    }
+    prevId = cid;
+  }
+
+  vec3 col = vec3(0.003, 0.004, 0.006);         // pitch-dark wall gaps
+  if (hit) {
+    vec3 selfLight = cbLightCol(hitId, kick, snare, hat, t);
+    float bx = 0.37 - abs(hitF.x);
+    float by = 0.33 - abs(hitF.y);
+    float edgeDist = min(bx, by);
+    float bev = 1.0 - smoothstep(0.0, 0.085, edgeDist);
+    vec2 nxy = vec2(sign(hitF.x) * smoothstep(0.22, 0.37, abs(hitF.x)),
+                    sign(hitF.y) * smoothstep(0.18, 0.33, abs(hitF.y)));
+    if (isSide) nxy = normalize(nxy + vec2(0.0, 0.92)) * 0.92;
+    vec3 Nm = normalize(vec3(nxy * 0.82, isSide ? 0.42 : 1.0));
+    vec3 Hk = uBsKey.xyz;
+    float spK = pow(max(dot(Nm, Hk), 0.0), 18.0);
+    float spH = pow(max(Nm.z, 0.0), 22.0);
+    float env = 0.5 + 0.5 * sin(8.0 * Nm.x + 5.0 * Nm.y + 2.0 * ta + 2.3 * lzE);
+
+    // Dark gunmetal chrome with bright silver specular glints on extruded front faces, darker side faces
+    float hShade = 0.38 + 0.92 * hitH * hitH;
+    vec3 base = (isSide ? vec3(0.018, 0.022, 0.028) : vec3(0.072, 0.082, 0.098)) * hShade;
+    float specBase = (spK * 0.62 + spH * 0.42 + env * 0.28) * (isSide ? 0.30 : 0.95);
+    specBase *= (0.85 + 0.55 * kick + 0.30 * snare + 0.30 * tension);
+    col = base + vec3(0.86, 0.91, 0.98) * specBase * 0.58 + vec3(0.52, 0.58, 0.68) * bev * (isSide ? 0.14 : 0.46);
+
+    if (dot(selfLight, vec3(1.0)) > 0.01) {
+      float coreMask = smoothstep(0.0, 0.055, edgeDist);
+      vec3 core = mix(selfLight, vec3(0.95, 0.96, 0.98), 0.20 * coreMask);
+      col = mix(col * 0.5, min(core, vec3(0.95)), 0.96 * coreMask + 0.50 * (1.0 - coreMask));
+    } else {
+      // 5x3 neighbour-cell coloured light reflections onto adjacent chrome blocks
+      vec3 nDiff = vec3(0.0), nSpec = vec3(0.0);
+      for (int dy = -1; dy <= 1; dy++) {
+        for (int dx = -2; dx <= 2; dx++) {
+          if (dx == 0 && dy == 0) continue;
+          vec2 nid = vec2(mod(hitId.x + float(dx) + NCOL, NCOL), hitId.y + float(dy));
+          vec3 lc = cbLightCol(nid, kick, snare, hat, t);
+          if (dot(lc, vec3(1.0)) > 0.01) {
+            vec2 off = vec2(float(dx), float(dy) * 1.10);
+            float d2 = dot(off, off);
+            float fall = exp(-d2 * 0.46);
+            vec3 Ldir = normalize(vec3(off, 0.72));
+            vec3 Hn = normalize(Ldir + vec3(0.0, 0.0, 1.0));
+            float ndl = max(dot(Nm, Ldir), 0.0);
+            float nsp = pow(max(dot(Nm, Hn), 0.0), 12.0);
+            nDiff += lc * fall * (0.50 + 0.60 * ndl);
+            nSpec += lc * fall * nsp * (isSide ? 0.65 : 1.35);
+          }
+        }
+      }
+      col += nDiff * (isSide ? 0.52 : 0.88) + nSpec * 1.05;
+    }
+    col *= smoothstep(0.0, 0.015, edgeDist);
+  }
+
+  if (bendL > 1e-5) {
+    vec2 nwall = length(tubeP) > 1e-4 ? tubeP / length(tubeP) : vec2(0.0);
+    float side = dot(nwall, bendDir);
+    float radial = smoothstep(0.03, 0.28, length(tubeP));
+    col *= 1.0 - 0.28 * bendMag * smoothstep(-0.15, 0.75, side) * radial + 0.16 * bendMag * smoothstep(0.15, 0.85, -side) * radial;
+  }
+
+  col *= 1.0 - 0.55 * inhale;
+  col = min(col, vec3(0.95));
+
+  float rp = length(tubeP);
+  float dim = exp(-0.18 * max(lzE - 1.80, 0.0));
+  float pinR = 0.025 * shortSide;
+  float pin = smoothstep(pinR * 0.40, pinR, rp);
+  return col * dim * pin * dimScale;
+}
+
+// ---- Stage 3a: Segmented concentric ring gate rushing toward camera ----
+vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 cOut, vec3 cIn) {
+  float kick = uBsB.x, snare = uBsB.y;
+  float rp = length(tubeP);
+  float ta = atan(uvBase.y, uvBase.x);
+  float px = 1.0 / res.y;
+
+  // Brief dim of outgoing scene (u: 0 -> 0.22) into near-black void (ref 1:06:17)
+  float outVis = 1.0 - smoothstep(0.0, 0.22, uGate);
+  // Final big dark ring (k=0) inner radius clears > 1.08 right at u=1.0 (downbeat!)
+  float bigOuter = 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
+  float bigInner = bigOuter * 0.76; // at u=1.0: 1.42 * 0.76 = 1.08 (> 9:16 corner!)
+  float inMask = smoothstep(bigInner + 2.0 * px, bigInner - 2.0 * px, rp) * smoothstep(0.22, 0.48, uGate);
+  vec3 col = mix(cOut * outVis, cIn, inMask);
+
+  // 5 concentric segmented rings: k=4..1 fly past the camera first (ref 1:06:18-19),
+  // leaving ONLY the big thick dark segmented ring (k=0) framing the pass-through at 1:06:19.5!
+  const float NSEG = 32.0;
+  for (int k = 4; k >= 0; k--) {
+    float fk = float(k);
+    float rOuter;
+    if (k == 0) {
+      rOuter = bigOuter;
+    } else {
+      // Earlier rings arrive and fly past the screen before u=0.92
+      float uEnd = 0.94 - fk * 0.075;
+      float uStart = max(0.02, 0.10 - fk * 0.02);
+      if (uGate < uStart || uGate > uEnd + 0.02) continue;
+      float uk = clamp((uGate - uStart) / max(uEnd - uStart, 0.05), 0.0, 1.0);
+      rOuter = 0.024 * pow(1.45 / 0.024, pow(uk, 1.55));
+    }
+    if (rOuter < 0.018 || rOuter > 1.42) continue;
+    float thick = rOuter * (k == 0 ? 0.24 : 0.155);
+    float rInner = max(0.008, rOuter - thick);
+    if (rp < rInner - 2.0 * px || rp > rOuter + 2.0 * px) continue;
+
+    float aRing = ta + (mod(fk, 2.0) < 0.5 ? 1.0 : -1.0) * (0.16 * uGate + fk * 0.13);
+    float segCoord = (aRing / TAU + 0.5) * NSEG;
+    float segId = mod(floor(segCoord), NSEG);
+    float sf = fract(segCoord) - 0.5;
+    float rf = (rp - rInner) / max(thick, 1e-4);
+
+    float segCov = smoothstep(0.455, 0.415, abs(sf));
+    float radCov = smoothstep(rInner - 1.5 * px, rInner + 1.5 * px, rp)
+                 * smoothstep(rOuter + 1.5 * px, rOuter - 1.5 * px, rp);
+    float mask = radCov * segCov;
+    if (mask < 0.005) continue;
+
+    float rimBev = 1.0 - smoothstep(0.0, 0.14, min(rf, 1.0 - rf));
+    float sideBev = smoothstep(0.32, 0.42, abs(sf));
+    vec3 Nm = normalize(vec3(sign(sf) * sideBev * 0.55, (rf - 0.5) * 0.75, 1.0));
+    float spK = pow(max(dot(Nm, uBsKey.xyz), 0.0), 22.0);
+    float spH = pow(max(Nm.z, 0.0), 28.0);
+
+    vec3 segCol = (k == 0 ? vec3(0.070, 0.078, 0.092) : vec3(0.088, 0.098, 0.116));
+    segCol *= (0.72 + 0.42 * smoothstep(0.0, 0.5, rf) * (1.0 - 0.32 * smoothstep(0.5, 1.0, rf)));
+    segCol += vec3(0.78, 0.85, 0.94) * (spK * 0.42 + spH * 0.26) * (0.75 + 0.5 * kick);
+    segCol += vec3(0.40, 0.45, 0.54) * rimBev * 0.36;
+
+    float hs = h21(vec2(segId * 1.73 + fk * 13.1, fk * 7.3 + 2.9));
+    if (hs > 0.88 && k > 0) {
+      float hc = h21(vec2(segId * 4.1, fk * 11.7 + 5.3));
+      vec3 lit = hc < 0.42 ? vec3(1.00, 0.09, 0.14) * (0.95 + 0.45 * kick)
+               : (hc < 0.80 ? vec3(0.04, 0.72, 1.00) * (0.95 + 0.45 * snare)
+                            : vec3(0.93, 0.96, 1.00) * (0.90 + 0.35 * kick));
+      float core = smoothstep(0.06, 0.22, min(rf, 1.0 - rf)) * smoothstep(0.41, 0.28, abs(sf));
+      segCol = mix(segCol, min(lit, vec3(0.95)), 0.92 * core + 0.40 * (1.0 - core));
+    } else if (k > 0) {
+      for (int ds = -1; ds <= 1; ds += 2) {
+        float nid = mod(segId + float(ds) + NSEG, NSEG);
+        float nhs = h21(vec2(nid * 1.73 + fk * 13.1, fk * 7.3 + 2.9));
+        if (nhs > 0.88) {
+          float nhc = h21(vec2(nid * 4.1, fk * 11.7 + 5.3));
+          vec3 nlc = nhc < 0.42 ? vec3(1.00, 0.09, 0.14) : (nhc < 0.80 ? vec3(0.04, 0.72, 1.00) : vec3(0.93, 0.96, 1.00));
+          segCol += nlc * 0.32 * (0.6 + 0.6 * spK);
+        }
+      }
+    }
+
+    float ringVis = smoothstep(0.018, 0.055, rOuter);
+    col = mix(col, min(segCol, vec3(0.95)), mask * ringVis);
+  }
+
+  float pinR = 0.025 * shortSide;
+  col *= smoothstep(pinR * 0.40, pinR, rp);
+  return col;
+}
+
 vec3 burningSky(){
   gTravel = uBsG;
   float rot = uBsC.z, tension = uBsC.w;
@@ -1235,8 +1473,32 @@ vec3 burningSky(){
   }
 
   vec3 col;
-  // ---- stage 2g2: crisp expanding-hole aperture (perf skip outside transition windows) ----
-  if (uBsP0.x > 0.5) {
+  bool outChrome = uBsM.x > 0.5;
+  bool inChrome  = uBsM.y > 0.5;
+  // ---- stage 2g2 + 3a: expanding-hole aperture (1) or segmented ring gate (2) ----
+  if (uBsP0.x > 1.5) {
+    float pDimIn = uBsP0.z;
+    float pNextT = uBsP0.w;
+    float uGate = uBsM.z;
+    float nwIO = uBsP1.w;
+    float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
+    vec3 cOut = vec3(0.0);
+    if (uGate < 0.28) {
+      cOut = outChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+    }
+    vec3 cIn = vec3(0.0);
+    float bigInner = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
+    if (uGate > 0.20 && length(tubeP) < bigInner + 0.015) {
+      cIn = inChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+    }
+    col = renderRingGate(uvBase, tubeP, shortSide, uGate, cOut, cIn);
+  } else if (uBsP0.x > 0.5) {
     float pRad = uBsP0.y;
     float pDimIn = uBsP0.z;
     float pNextT = uBsP0.w;
@@ -1247,19 +1509,24 @@ vec3 burningSky(){
     float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
 
     if (rp < pRad - band) {
-      // Strictly inside the aperture: render ONLY the sharp next tunnel (1 lattice eval)
-      col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                           nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+      col = inChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
     } else if (rp > pRad + band) {
-      // Strictly outside the aperture: render ONLY the current outgoing tunnel (1 lattice eval)
-      col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                           wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+      col = outChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
     } else {
-      // Thin 5-pixel anti-aliased rim band: blend cleanly + crisp 2 px metallic rim line (no bloom)
-      vec3 cOut = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                                 wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
-      vec3 cIn  = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                                 nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+      vec3 cOut = outChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+      vec3 cIn = inChrome
+        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn)
+        : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
       float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
       col = mix(cOut, cIn, edge);
       float rimLine = 1.0 - smoothstep(0.5*px, 2.2*px, abs(rp - pRad));
@@ -1269,8 +1536,10 @@ vec3 burningSky(){
       col = mix(col, rimCol, rimLine * 0.85 * smoothstep(0.015, 0.032, pRad));
     }
   } else {
-    col = renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0);
+    col = outChrome
+      ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0)
+      : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
+                       wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0);
   }
 
   // filmic shoulder: no flat clip
@@ -1436,7 +1705,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -1469,7 +1738,7 @@ export function start(canvas){
       gl.uniform1f(BU.uBsK, bs.verseSpin||0);
       const ap = bs.portal;
       if (ap && ap.active) {
-        gl.uniform4f(BU.uBsP0, 1, ap.rad, ap.dimIn, ap.nextTension||0);
+        gl.uniform4f(BU.uBsP0, ap.active, ap.rad, ap.dimIn, ap.nextTension||0);
         const rc = ap.rimCol || [1,1,1];
         const nw = ap.nextW || {};
         const nwIO = (nw.wIntro||0) + (nw.wOutro||0);
@@ -1477,8 +1746,10 @@ export function start(canvas){
         gl.uniform4f(BU.uBsP2, nw.wVerse||0, nw.wBuild||0, nw.wDrop||0, nw.wBreak||0);
         const npw = ap.nextPalW || [1,0,0,0];
         gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
+        gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, 0);
       } else {
         gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
+        gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, 0);
       }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };

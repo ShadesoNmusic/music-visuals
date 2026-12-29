@@ -639,7 +639,38 @@ export function buildScene(data) {
       else if (next >= 0) palette[k] = next;
     }
   }
-  // ---- Stage 2g2: deterministic expanding-hole aperture transitions at every scene or palette change ----
+  // ---- Stage 3a: deterministic per-track Chrome Blocks scene assignment ----
+  const chromeMask = new Float64Array(N);
+  const chromeSections = [];
+  {
+    const secs = data.sections || [];
+    const verseIdxs = [], breakIdxs = [], dropIdxs = [];
+    for (let si = 0; si < secs.length; si++) {
+      if (secs[si].label === 'verse') verseIdxs.push(si);
+      else if (secs[si].label === 'breakdown') breakIdxs.push(si);
+      else if (secs[si].label === 'drop') dropIdxs.push(si);
+    }
+    const chosen = new Set();
+    if (verseIdxs.length >= 2) {
+      for (let k = 1; k < verseIdxs.length; k += 2) {
+        const si = verseIdxs[k];
+        chosen.add(si);
+        if (si + 1 < secs.length && secs[si + 1].label === 'buildup') chosen.add(si + 1);
+      }
+    } else if (breakIdxs.length >= 1) {
+      chosen.add(breakIdxs[0]);
+    } else if (dropIdxs.length >= 2) {
+      chosen.add(dropIdxs[1]);
+    }
+    for (const si of chosen) {
+      const sc = secs[si];
+      chromeSections.push({ index: si, label: sc.label, start: sc.start, end: sc.end, f0: sc.f0, f1: sc.f1 });
+      const a = Math.max(0, sc.f0 | 0), b = Math.min(N, sc.f1 | 0);
+      for (let i = a; i < b; i++) chromeMask[i] = 1;
+    }
+  }
+
+  // ---- Stage 2g2 + 3a: deterministic expanding-hole aperture & ring-gate transitions ----
   const portals = [];
   const portalRush = new Float64Array(N);
   {
@@ -695,14 +726,21 @@ export function buildScene(data) {
       const prevPal = palAt(Math.max(prev.start, tB - 0.5));
       const nextPal = palAt(Math.min(endT - 0.05, tB + 0.5));
       const isDropIn = next.label === 'drop';
+      const prevChrome = chromeMask[Math.max(0, (next.f0 | 0) - 1)] > 0.5;
+      const nextChrome = chromeMask[Math.min(N - 1, next.f0 | 0)] > 0.5;
+      const isPeakDropIn = isDropIn && nextPal === 0;
+      const isRingGate = (!prevChrome && nextChrome) || (prevChrome && !nextChrome) || isPeakDropIn;
       const lead = Math.max(0.8, Math.min(1.5 * barDur, prevDur - 0.35));
       rawPortals.push({
         t: Math.round(tB * 1000) / 1000,
         fB: next.f0,
-        from: prev.label + (prev.label === 'drop' ? ':' + palNames[prevPal] : ''),
-        to: next.label + (next.label === 'drop' ? ':' + palNames[nextPal] : ''),
+        from: prev.label + (prev.label === 'drop' ? ':' + palNames[prevPal] : '') + (prevChrome ? '[chrome]' : ''),
+        to: next.label + (next.label === 'drop' ? ':' + palNames[nextPal] : '') + (nextChrome ? '[chrome]' : ''),
         toLabel: next.label,
         kind: isDropIn ? 'buildup-drop' : 'section',
+        portalType: isRingGate ? 'ring-gate' : 'aperture',
+        prevChrome: prevChrome ? 1 : 0,
+        nextChrome: nextChrome ? 1 : 0,
         lead: Math.round(lead * 1000) / 1000,
         rimCol: colourFor(prev.label, prevPal),
         nextW: weightsFor(next.label),
@@ -866,7 +904,7 @@ export function buildScene(data) {
   const verseSpin = new Float64Array(N);
   { let a = 0; const rate = 25 * Math.PI / 180;   // stage 2f: 2.5x the previous 10 deg/s, same direction and easing
     for (let i = 0; i < N; i++) { a += rate * wVerseSmooth[i] / AFPS; verseSpin[i] = a; } }
-  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin, colourSwaps, portals };
+  return { W, rot, tension, dbp, outroFade3, inhale, explode, swapE, outroHold, travelVel, travelDepth, dropStarts, palette, palNames, dropPalettePlan, lotusRot, bend, verseSpin, colourSwaps, portals, chromeMask, chromeSections };
 }
 
 // Bend path: vanishing-point offset in units of the short screen side (+x = screen right, +y = screen up).
@@ -1034,7 +1072,8 @@ export function makeDriver(data, scene) {
         // For buildup->drop: drop is clearly visible & sharp inside aperture, held dimmer (0.72->0.86) until downbeat hits 1.0
         const dimIn = p.dimIn < 0.99 ? (0.72 + 0.14 * u * u) : 1.0;
         const nextPalW = [0, 0, 0, 0]; nextPalW[p.nextPal | 0] = 1;
-        return { active: 1, rad, dimIn, nextTension: p.nextTension, rimCol: p.rimCol, nextW: p.nextW, nextPalW };
+        const pType = p.portalType === 'ring-gate' ? 2 : 1;
+        return { active: pType, u, rad, dimIn, nextTension: p.nextTension, rimCol: p.rimCol, nextW: p.nextW, nextPalW, nextChrome: p.nextChrome ? 1 : 0 };
       }
     }
     return null;
@@ -1056,6 +1095,7 @@ export function makeDriver(data, scene) {
       bendX: scene.bend ? lerp(scene.bend.x, x) : 0,
       bendY: scene.bend ? lerp(scene.bend.y, x) : 0,
       verseSpin: scene.verseSpin ? lerp(scene.verseSpin, x) : 0,
+      chrome: scene.chromeMask ? scene.chromeMask[i] : 0,
       portal: portalAt(t),
     };
     return { beat: [F.barIndex[i], 0], bs };
