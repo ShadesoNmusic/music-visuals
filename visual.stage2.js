@@ -29,8 +29,8 @@ uniform vec4 uBsP0;    /* stage 2g2: aperture (active, radius, dimIn, nextTensio
 uniform vec4 uBsP1;    /* stage 2g2: rim colour (r,g,b) and next wIO */
 uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
 uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
-uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, 0) */
-uniform vec4 uBsN;     /* stage 3a pass 6: (chromeVar, nextChromeVar, remT, ringsOn) */
+uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, chromeTravel) */
+uniform vec4 uBsN;     /* stage 3a pass 7: (chromeVar, nextChromeVar, lookStyle, nextStyle) */
 float gTravel = 0.;
 float gChromeTravel = 0.;   // pass 5: chrome-only travel, floored at the reference speed
 float gFN = 1., gEA = 0.; float gLate = 0.; float gHB = 0.;   /* v5s: per-phase halo/background (+ glow on bright phases, - darkening on dark phases), 7.2 s on only */   /* v5s: lattice fineness / early-look amount */
@@ -919,7 +919,7 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
                     float bendL, float bendMag, vec2 bendDir,
                     float wI, float wV, float wB, float wD, float wK, float wO,
                     float outroFade, float outroHold, float tension, float inhale, float explode,
-                    vec4 palW, float dimScale, float isApertureOut) {
+                    vec4 palW, float dimScale, float isApertureOut, float lookStyle) {
   float sub = uBsA.x, low = uBsA.y, high = uBsA.w;
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
   float barPh = uBsC.x, secE = uBsC.y, dbp = uBsE.z;
@@ -988,10 +988,26 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
   float swap = clamp(uBsF.z, 0., 1.);
   float cpar = mix(par, 1.0 - par, swap);
 
-  // intro/outro cell
-  vec3 cIO = mix(ioA, ioB, prof*(0.5 + 0.5*cpar));
-  cIO = mix(cIO, ioSeam, line*0.6);
+  // intro/outro cell (pass 7: brightened luminous checker where emissive glow alternates on each swap, crisp no haze)
+  vec3 cIO;
   {
+    float altL = smoothstep(0.25, 0.75, lookStyle);
+    // Two distinct checker colours: A = electric sapphire-cyan, B = luminous violet-indigo (shifted on alt look)
+    vec3 colA_dim = mix(vec3(0.025, 0.075, 0.22), vec3(0.06, 0.04, 0.24), altL);
+    vec3 colA_lit = mix(vec3(0.14, 0.62, 1.00), vec3(0.55, 0.28, 1.00), altL);
+    vec3 colB_dim = mix(vec3(0.055, 0.030, 0.20), vec3(0.025, 0.11, 0.22), altL);
+    vec3 colB_lit = mix(vec3(0.62, 0.24, 1.00), vec3(0.10, 0.80, 0.96), altL);
+    float coreG = smoothstep(0.18, 0.88, prof);
+    float rimG = ridge * 0.85;
+    float pulseG = 0.92 + 0.18 * kick;
+    // swap=0 -> parity 0 (colA) glows emissively; swap=1 -> glow moves to parity 1 (colB)
+    float litA = (1.0 - swap);
+    float litB = swap;
+    vec3 cellA = mix(colA_dim * (0.35 + 0.65 * prof), colA_lit * (0.42 + 0.78 * coreG) * pulseG + colA_lit * rimG * 0.45, litA);
+    vec3 cellB = mix(colB_dim * (0.35 + 0.65 * prof), colB_lit * (0.42 + 0.78 * coreG) * pulseG + colB_lit * rimG * 0.45, litB);
+    cIO = mix(cellA, cellB, par);
+    vec3 seamLit = mix(colA_lit, colB_lit, swap);
+    cIO = mix(cIO, mix(ioSeam, seamLit * 0.85, 0.65), line * 0.65);
     float tz = lzE + gTravel;
     float ta = atan(tubeP.y, tubeP.x);
     vec2 tc = vec2(ta*7.0, tz*5.0);
@@ -999,14 +1015,29 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
     float emb = step(0.985, h21(cellE));
     vec2 cfE = fract(tc) - 0.5;
     float dotE = 1. - smoothstep(0.08, 0.32, length(cfE));
-    cIO += vec3(0.9, 0.40, 0.12)*emb*dotE*0.9*smoothstep(0.18, 0.7, r);
+    cIO += vec3(0.95, 0.46, 0.14)*emb*dotE*0.95*smoothstep(0.18, 0.7, r);
   }
 
-  // verse cell
-  vec3 cV = mix(vA, vB, prof);
-  cV = mix(cV, mix(vAlt*0.6, vAlt, prof), (1. - cpar)*0.75);
-  cV = mix(cV, vCyan*0.75, line*0.75);
-  cV += vCyan*ribs*0.18;
+  // verse cell (pass 7: brightened checker where emissive glow alternates between the two colours on each swap)
+  vec3 cV;
+  {
+    float altV = smoothstep(0.25, 0.75, lookStyle);
+    vec3 vColA_dim = mix(vec3(0.02, 0.08, 0.32), vec3(0.04, 0.14, 0.36), altV);
+    vec3 vColA_lit = mix(vec3(0.14, 0.52, 1.00), vec3(0.32, 0.38, 1.00), altV);
+    vec3 vColB_dim = mix(vec3(0.02, 0.18, 0.30), vec3(0.02, 0.22, 0.26), altV);
+    vec3 vColB_lit = mix(vec3(0.08, 0.88, 0.98), vec3(0.12, 0.94, 0.78), altV);
+    float coreV = smoothstep(0.16, 0.88, prof);
+    float rimV = ridge * 0.80;
+    float pulseV = 0.94 + 0.18 * kick + 0.10 * snare;
+    float litA = (1.0 - swap);
+    float litB = swap;
+    vec3 cellA = mix(vColA_dim * (0.38 + 0.62 * prof), vColA_lit * (0.45 + 0.75 * coreV) * pulseV + vColA_lit * rimV * 0.42, litA);
+    vec3 cellB = mix(vColB_dim * (0.38 + 0.62 * prof), vColB_lit * (0.45 + 0.75 * coreV) * pulseV + vColB_lit * rimV * 0.42, litB);
+    cV = mix(cellA, cellB, par);
+    vec3 seamV = mix(vColA_lit, vColB_lit, swap);
+    cV = mix(cV, mix(vCyan * 0.78, seamV, 0.55), line * 0.75);
+    cV += mix(vCyan, seamV, 0.45) * ribs * 0.22;
+  }
 
   // buildup cell
   float coreT = tension*(1. - smoothstep(0.05, 0.55, r));
@@ -1048,13 +1079,16 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
 
   // breakdown
   float kPair = 0.5 + 0.5*sin(ang*2.0 + r*4.0);
-  vec3 cK = kBg + mix(kInd, kTau, mix(kPair, 1.0 - kPair, swap))*ghost*0.75;
+  float kSw = mix(swap, 1.0 - swap, smoothstep(0.25, 0.75, lookStyle));
+  vec3 kIndUse = mix(kInd, vec3(0.16, 0.40, 0.55), smoothstep(0.25, 0.75, lookStyle));
+  vec3 kTauUse = mix(kTau, vec3(0.68, 0.44, 0.20), smoothstep(0.25, 0.75, lookStyle));
+  vec3 cK = kBg + mix(kIndUse, kTauUse, mix(kPair, 1.0 - kPair, kSw))*ghost*0.85;
   cK += mix(kInd, kTau, cpar)*prof*0.10*latW;
   cK = mix(cK, cK + kInd*0.15, line*latW);
 
   vec3 col = cIO*wIO + cV*wV + cB*wB + cD*wD + cK*wK;
   float wsum = max(wIO + wV + wB + wD + wK, 1e-3);
-  float mood = 0.50*wIO + 0.80*wV + (0.62 + 0.25*tension)*wB + 0.98*wD + 1.05*wK;
+  float mood = 0.86*wIO + 0.94*wV + (0.68 + 0.25*tension)*wB + 0.98*wD + 1.05*wK;
   col *= mood/wsum * (0.75 + 0.35*energy);
   col = mix(col, col*col*1.25, 0.35*wD/wsum);
   col *= mix(1.0, 0.50, smoothstep(0.62, 1.08, r));
@@ -1185,73 +1219,71 @@ vec3 renderBsTunnel(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, 
   return col * dimScale;
 }
 
-// ---- Stage 3a pass 6: chrome block tunnel — 5 variants, analytic banding-free sides, 1.667R dots, 2.333R moving lights ----
+// ---- Stage 3a pass 7: 5 chrome variants on pass 5 full-frame tunnel (no eye/lens mask, no 3.5m layer) ----
 float cbHash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
 }
+// Depth-biased light threshold: balanced near-camera floor so outer edges stay richly lit (no black side voids)
 float cbLitThr(float lz, int vIdx) {
-  float d = smoothstep(0.15, 2.6, lz);
-  if (vIdx == 1) return mix(0.9960, 0.9400, d);      // blue/white fine + spirals
-  if (vIdx == 2) return mix(0.9940, 0.9380, d);      // magenta/teal chunky + kick rings
-  if (vIdx == 3) return mix(0.9955, 0.9450, d);      // amber/white slabs + deep relief
-  if (vIdx == 4) return mix(0.9960, 0.9420, d);      // green/cyan tiles + spirals
-  return mix(0.9975, 0.9500, d);                     // 0: red/cyan classic
+  float d = smoothstep(0.15, 2.5, lz);
+  if (vIdx == 1) return mix(0.968, 0.935, d);      // blue/white fine + spirals
+  if (vIdx == 2) return mix(0.962, 0.930, d);      // magenta/teal chunky + kick rings
+  if (vIdx == 3) return mix(0.958, 0.932, d);      // amber/white slabs + deep relief + slow roll
+  if (vIdx == 4) return mix(0.966, 0.934, d);      // green/cyan tiles + spirals
+  return mix(0.965, 0.936, d);                     // 0: red/cyan classic
 }
 
 vec3 cbVariantTint(int vIdx, float hc) {
   if (vIdx == 1) { // blue / white
-    if (hc < 0.48) return vec3(0.10, 0.46, 1.00);
-    if (hc < 0.82) return vec3(0.86, 0.94, 1.00);
-    return vec3(0.24, 0.78, 1.00);
+    if (hc < 0.52) return vec3(0.10, 0.48, 1.00);
+    if (hc < 0.86) return vec3(0.86, 0.94, 1.00);
+    return vec3(0.06, 0.82, 1.00);
   }
   if (vIdx == 2) { // magenta / teal
-    if (hc < 0.46) return vec3(1.00, 0.08, 0.62);
-    if (hc < 0.86) return vec3(0.02, 0.92, 0.78);
-    return vec3(0.96, 0.86, 1.00);
+    if (hc < 0.50) return vec3(1.00, 0.12, 0.68);
+    if (hc < 0.88) return vec3(0.04, 0.90, 0.78);
+    return vec3(0.92, 0.86, 1.00);
   }
   if (vIdx == 3) { // amber / white
-    if (hc < 0.56) return vec3(1.00, 0.58, 0.06);
-    if (hc < 0.88) return vec3(1.00, 0.94, 0.84);
-    return vec3(1.00, 0.30, 0.04);
+    if (hc < 0.58) return vec3(1.00, 0.58, 0.08);
+    if (hc < 0.90) return vec3(1.00, 0.95, 0.86);
+    return vec3(1.00, 0.34, 0.05);
   }
   if (vIdx == 4) { // green / cyan
-    if (hc < 0.50) return vec3(0.06, 0.96, 0.38);
-    if (hc < 0.86) return vec3(0.02, 0.86, 1.00);
-    return vec3(0.86, 1.00, 0.94);
+    if (hc < 0.50) return vec3(0.10, 0.96, 0.42);
+    if (hc < 0.88) return vec3(0.04, 0.86, 1.00);
+    return vec3(0.84, 1.00, 0.92);
   }
-  // 0: red / cyan (classic)
-  if (hc < 0.36) return vec3(1.00, 0.05, 0.08);
-  if (hc < 0.68) return vec3(0.02, 0.82, 1.00);
-  if (hc < 0.84) return vec3(0.90, 0.94, 1.00);
-  return vec3(0.10, 0.30, 1.00);
+  // 0: red / cyan classic
+  if (hc < 0.38) return vec3(1.00, 0.06, 0.10);
+  if (hc < 0.72) return vec3(0.02, 0.84, 1.00);
+  if (hc < 0.86) return vec3(0.90, 0.94, 1.00);
+  if (hc < 0.96) return vec3(0.12, 0.34, 1.00);
+  return vec3(1.00, 0.46, 0.06);
 }
 
 bool cbIsPatternLit(vec2 id, float cbThr, int vIdx, float kick) {
   float hl = cbHash(id + vec2(19.31, 7.13));
+  if (hl > cbThr) return true;
   if (vIdx == 1) { // spiral strips
-    float sp = mod(id.x + id.y * 2.0, 14.0);
-    if (sp < 1.0 && hl > 0.72) return true;
-    return hl > cbThr;
+    float s1 = mod(id.x + id.y * 2.0, 9.0);
+    float s2 = mod(id.x - id.y * 2.0 + 90.0, 9.0);
+    if ((s1 < 0.5 || s2 < 0.5) && hl > cbThr - 0.16) return true;
+  } else if (vIdx == 2) { // rings that pulse on kicks
+    if (mod(id.y, 5.0) < 0.5 && hl > 0.60 - 0.22 * kick) return true;
+  } else if (vIdx == 4) { // double spiral strips + scatter
+    float sp = mod(id.x - id.y * 1.0 + 80.0, 7.0);
+    if (sp < 0.5 && hl > cbThr - 0.14) return true;
   }
-  if (vIdx == 2) { // rings that pulse on kicks
-    float rg = mod(id.y, 6.0);
-    if (rg < 0.5 && hl > mix(0.76, 0.48, kick)) return true;
-    return hl > cbThr;
-  }
-  if (vIdx == 4) { // double spiral strips + scatter
-    float sp1 = mod(id.x - id.y * 2.0 + 1024.0, 17.0);
-    if (sp1 < 1.0 && hl > 0.74) return true;
-    return hl > cbThr;
-  }
-  return hl > cbThr;
+  return false;
 }
 
 vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt, float cbThr, int vIdx) {
   if (cbIsPatternLit(id, cbThr, vIdx, kick)) {
     float hc = cbHash(id * 2.17 + vec2(41.7, 13.9));
     vec3 lc = cbVariantTint(vIdx, hc);
-    float pulse = 1.0 + 0.42 * kick + 0.25 * snare;
-    if (vIdx == 2 && mod(id.y, 6.0) < 0.5) pulse = 0.85 + 0.95 * kick;
+    float pulse = hc < 0.50 ? (1.00 + 0.45 * kick) : (1.00 + 0.45 * snare + 0.20 * kick);
+    if (vIdx == 2 && mod(id.y, 5.0) < 0.5) pulse = 0.88 + 0.95 * kick;
     return lc * pulse;
   }
   if (hat > 0.18) {
@@ -1268,24 +1300,24 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   int vIdx = int(floor(varF + 0.5));
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z;
 
-  // Variant geometry: block density, aspect ratio, relief depth, slow roll
+  // Variant geometry: keep same family, distinct block proportions & relief
   float NCOL = 30.0;
   float ZSCALE = 5.2;
-  vec2 cellHalf = vec2(0.40, 0.36);
+  vec2 cellHalf = vec2(0.41, 0.37);
   float reliefK = 1.16;
   float rollExtra = 0.0;
-  if (vIdx == 1) { NCOL = 42.0; ZSCALE = 7.0; cellHalf = vec2(0.39, 0.35); reliefK = 1.06; }       // fine small blocks
-  else if (vIdx == 2) { NCOL = 20.0; ZSCALE = 3.8; cellHalf = vec2(0.41, 0.37); reliefK = 1.32; }  // chunky tall blocks
-  else if (vIdx == 3) { NCOL = 16.0; ZSCALE = 6.6; cellHalf = vec2(0.44, 0.32); reliefK = 1.48; rollExtra = t * 0.18; } // horizontal slabs + stronger relief + slow roll
-  else if (vIdx == 4) { NCOL = 34.0; ZSCALE = 5.6; cellHalf = vec2(0.40, 0.38); reliefK = 1.22; }  // square tiles
+  if (vIdx == 1) { NCOL = 40.0; ZSCALE = 6.8; cellHalf = vec2(0.40, 0.36); reliefK = 1.06; }       // fine small blocks
+  else if (vIdx == 2) { NCOL = 20.0; ZSCALE = 3.8; cellHalf = vec2(0.42, 0.38); reliefK = 1.28; }  // chunky tall blocks
+  else if (vIdx == 3) { NCOL = 16.0; ZSCALE = 6.2; cellHalf = vec2(0.44, 0.34); reliefK = 1.34; rollExtra = t * 0.16; } // horizontal slabs + deeper relief + slow roll
+  else if (vIdx == 4) { NCOL = 32.0; ZSCALE = 5.4; cellHalf = vec2(0.41, 0.39); reliefK = 1.18; }  // square tiles
 
   float ta = atan(uvBase.y, uvBase.x) + rollExtra;
-  float travelLog = gChromeTravel * (2.45 / 5.2);   // physical d(log r)/dt, identical across all variants
   float aCoord = mod((ta / TAU + 0.5) * NCOL, NCOL);
+  float travelLog = gChromeTravel * (2.45 / 5.2);
   float zCoord = (lzE + travelLog) * ZSCALE;
   float litThr = cbLitThr(lzE, vIdx);
 
-  // 8-step front-to-back 2.5D extrusion to locate the occluding block ID + height
+  // 8-step front-to-back 2.5D extrusion
   bool hit = false;
   vec2 hitId = vec2(0.0);
   float hitH = 0.0;
@@ -1296,14 +1328,14 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     float zOff = -reliefK * hTest;
     vec2 gPos = vec2(aCoord, zCoord + zOff);
     vec2 cid = floor(gPos);
-    cid.x = mod(cid.x + NCOL, NCOL);
+    cid.x = mod(cid.x, NCOL);
     vec2 cf = fract(gPos) - 0.5;
     float h = cbHash(cid + vec2(3.17, 11.41));
     float isLit = cbIsPatternLit(cid, litThr, vIdx, kick) ? 1.0 : 0.0;
-    float hh = clamp((h - 0.22) / 0.78, 0.0, 1.0);
-    hh = 0.10 + 0.90 * hh * hh * (3.0 - 2.0 * hh) * (0.55 + 0.45 * hh);
-    if (h < 0.22 && isLit < 0.5) hh = 0.02;
-    hh = max(hh, 0.55 * isLit);
+    float hh = clamp((h - 0.18) / 0.82, 0.0, 1.0);
+    hh = 0.12 + 0.88 * hh * hh * (3.0 - 2.0 * hh) * (0.55 + 0.45 * hh);
+    if (h < 0.18 && isLit < 0.5) hh = 0.02;
+    hh = max(hh, 0.58 * isLit);
     float hEff = clamp(hh + 0.04 * kick * hh, 0.02, 0.99);
     if (hEff >= hTest && abs(cf.x) < cellHalf.x && abs(cf.y) < cellHalf.y) {
       hit = true;
@@ -1313,9 +1345,9 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     }
   }
 
-  vec3 col = vec3(0.002, 0.0025, 0.0035);       // pitch-black wall gaps
+  vec3 col = vec3(0.002, 0.0025, 0.0035);
   if (hit) {
-    // Pass 6: 100% analytic geometry from hitId + hitH — zero dependence on the discrete relief step!
+    // 100% analytic top/side classification & continuous local coords (zero terrace/step banding)
     vec2 topPos = vec2(aCoord, zCoord - reliefK * hitH);
     float dxA = topPos.x - hitId.x;
     dxA -= NCOL * floor(dxA / NCOL + 0.5);
@@ -1324,13 +1356,12 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     float oy = abs(fTop.y) - cellHalf.y;
     bool onTop = (ox < 0.0 && oy < 0.0);
     bool isSide = !onTop;
+    float outside = max(max(ox, oy), 0.0);
 
-    // Continuous local surface coordinate on the block (top or clamped onto the exact side wall)
     vec2 hitF = clamp(fTop, -cellHalf, cellHalf);
     float bx = cellHalf.x - abs(hitF.x);
     float by = cellHalf.y - abs(hitF.y);
     float edgeDist = min(bx, by);
-    float outside = max(max(ox, oy), 0.0);
 
     vec3 selfLight = cbLightCol(hitId, kick, snare, hat, t, litThr, vIdx);
     vec2 nxy = vec2(sign(hitF.x) * smoothstep(cellHalf.x * 0.65, cellHalf.x, abs(hitF.x)),
@@ -1339,16 +1370,18 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
       vec2 nSide = ox > oy ? vec2(sign(fTop.x), 0.0) : vec2(0.0, sign(fTop.y));
       nxy = nSide * 0.85;
     }
-    float bev = (1.0 - smoothstep(0.012, 0.058, edgeDist)) * (isSide ? 0.12 : 1.0);
-    vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.38 : 1.0));
+    float bev = (1.0 - smoothstep(0.012, 0.060, edgeDist)) * (isSide ? 0.14 : 1.0);
+    vec3 Nm = normalize(vec3(nxy * 0.85, isSide ? 0.40 : 1.0));
 
     float hShade = 0.55 + 0.45 * hitH;
-    vec3 albedo = (isSide ? vec3(0.028, 0.031, 0.038) : vec3(0.055, 0.060, 0.072)) * hShade;
-    vec3 Hk = uBsKey.xyz;
-    float keySpec = pow(max(dot(Nm, Hk), 0.0), 40.0) * (isSide ? 0.10 : 0.22);
-    col = albedo * 0.10 + vec3(0.70, 0.76, 0.86) * keySpec * 0.35;
+    vec3 albedo = (isSide ? vec3(0.032, 0.036, 0.044) : vec3(0.060, 0.066, 0.080)) * hShade;
 
-    // 9x7 neighbour light accumulation using continuous hitF (no step jump -> zero side bands)
+    // Sleek gunmetal base + crisp specular catch so blocks read edge-to-edge across full 9:16 frame
+    vec3 Hk = uBsKey.xyz;
+    float keySpec = pow(max(dot(Nm, Hk), 0.0), 34.0) * (isSide ? 0.14 : 0.30);
+    vec3 varAmb = mix(cbVariantTint(vIdx, 0.25), cbVariantTint(vIdx, 0.75), 0.5);
+    col = albedo * 0.28 + mix(vec3(0.62, 0.70, 0.82), varAmb, 0.35) * (keySpec * 0.55 + bev * 0.09);
+
     vec3 irr = vec3(0.0);
     vec3 specC = vec3(0.0);
     float bevelLit = 0.0;
@@ -1365,26 +1398,26 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
         if (dot(lc, vec3(1.0)) < 0.01) continue;
         vec2 off = vec2(float(dx), float(dy)) - hitF;
         float d2 = dot(off * vec2(1.0, 1.05), off * vec2(1.0, 1.05));
-        float fall = 1.0 / (1.0 + 0.32 * d2);
-        fall *= 1.0 - smoothstep(14.0, 22.0, d2);
+        float fall = 1.0 / (1.0 + 0.30 * d2);
+        fall *= 1.0 - smoothstep(15.0, 24.0, d2);
         vec3 Ldir = normalize(vec3(off, 0.55 + 0.35 * (1.0 - hitH)));
         float ndl = max(dot(Nm, Ldir), 0.0);
         vec3 Hn = normalize(Ldir + vec3(0.0, 0.0, 1.0));
         float sp = pow(max(dot(Nm, Hn), 0.0), 24.0);
-        float sideK = isSide ? 0.52 : 1.0;
+        float sideK = isSide ? 0.55 : 1.0;
         float wht = smoothstep(0.55, 0.85, min(lc.r, min(lc.g, lc.b)) / max(max(lc.r, max(lc.g, lc.b)), 1e-3));
         float diffK = mix(1.0, 0.30, wht);
-        irr += lc * fall * (0.22 + 0.78 * ndl) * sideK * diffK;
-        specC += lc * fall * sp * (isSide ? 1.05 : 2.2);
+        irr += lc * fall * (0.24 + 0.76 * ndl) * sideK * diffK;
+        specC += lc * fall * sp * (isSide ? 1.1 : 2.2);
         bevelLit += dot(lc, vec3(0.333)) * fall;
       }
     }
     float flare = 1.0 + 1.6 * kick + 0.5 * snare;
     col += albedo * irr * 24.0;
-    col += irr * 0.09 * (isSide ? 0.52 : 1.0);
+    col += irr * 0.095 * (isSide ? 0.55 : 1.0);
     col += specC * 0.85 * flare;
     vec3 bevTint = irr / max(dot(irr, vec3(0.333)) * 3.0, 1e-3);
-    col += mix(vec3(0.55, 0.60, 0.70), bevTint, 0.75) * bev * min(bevelLit * 1.6, 1.2) * (0.55 + 0.45 * flare * 0.5) * (isSide ? 0.5 : 1.0);
+    col += mix(vec3(0.55, 0.60, 0.70), bevTint, 0.75) * bev * min(bevelLit * 1.6, 1.2) * (0.55 + 0.45 * flare * 0.5) * (isSide ? 0.55 : 1.0);
 
     if (dot(selfLight, vec3(1.0)) > 0.01 && !isSide) {
       vec2 q = hitF / cellHalf;
@@ -1392,10 +1425,9 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
       float big = step(0.72, cbHash(hitId + vec2(5.7, 2.3))) * (1.0 - smoothstep(0.2, 1.1, lzE));
       float cs = mix(0.62, 1.15, big);
       float core = 1.0 - smoothstep(0.13 * cs, 0.24 * cs, dc);
-      float halo = 1.0 - smoothstep(0.24 * cs, 0.46 * cs, dc);
-      vec3 body = albedo * 0.6 + albedo * irr * 6.0 + specC * 0.4 * flare;
-      vec3 lamp = selfLight * (0.55 + 0.45 * halo) * halo;
-      lamp = mix(lamp * 1.6, vec3(1.0) * (1.55 + 0.35 * kick), core * 0.96);
+      float halo = 1.0 - smoothstep(0.20 * cs, 0.60 * cs, dc);
+      vec3 lamp = mix(selfLight * 1.7, vec3(1.0, 0.99, 0.98) * 2.1, core);
+      vec3 body = col + selfLight * (0.28 + 0.35 * halo);
       col = mix(body, lamp, max(core, halo * 0.85));
       col += selfLight * bev * 0.25;
     }
@@ -1403,15 +1435,14 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     else {
       float bevelU = smoothstep(0.0, 0.22, outside);
       bevelU = bevelU * bevelU * (3.0 - 2.0 * bevelU);
-      col *= mix(0.56, 0.30, bevelU);
+      col *= mix(0.58, 0.32, bevelU);
     }
   }
 
-  if (bendL > 1e-5) {
-    vec2 nwall = length(tubeP) > 1e-4 ? tubeP / length(tubeP) : vec2(0.0);
-    float side = dot(nwall, bendDir);
-    float radial = smoothstep(0.03, 0.28, length(tubeP));
-    col *= 1.0 - 0.28 * bendMag * smoothstep(-0.15, 0.75, side) * radial + 0.16 * bendMag * smoothstep(0.15, 0.85, -side) * radial;
+  if (bendMag > 0.02) {
+    float side = dot(tubeP, bendDir) / max(length(tubeP), 1e-4);
+    float innerWall = smoothstep(-0.2, 0.8, side);
+    col *= 1.0 + bendMag * (0.14 * innerWall - 0.10 * (1.0 - innerWall));
   }
 
   col *= 1.0 - 0.55 * inhale;
@@ -1422,83 +1453,52 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
     col *= knee;
   }
 
-  // ---- pass 6: gap layers (no static haze or screen-fixed orange light) ----
-  // 1) Outer coloured light sources at R_lights = 3.5 m / 1.5 m = 2.3333 R (2 m outside the walls)
-  // 2) Star-field dot layer at R_outer = 2.5 m / 1.5 m = 1.667 R (1 m outside the walls)
+  // Pass 5 background: faint warm orange point light off-axis, upper-left, for depth
+  {
+    vec2 op = scrP - vec2(-0.34, 0.40) * shortSide;
+    float og = exp(-dot(op, op) * 9.0);
+    col += vec3(1.00, 0.46, 0.10) * og * 0.055;
+  }
+
+  // Pass 5 star-field layer at R_outer = 1.667 R — full-frame edge-to-edge (NO elliptical/corner eye mask!)
   {
     float gapMask = hit ? (1.0 - smoothstep(0.03, 0.14, hitH)) : 1.0;
     if (gapMask > 0.002) {
-      float rpS = length(tubeP);
-      float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
-      // Tight corner + elliptical screen mask so zero dots or lights leak into the black corners
-      vec2 qm = scrP / vec2(0.5 * res.x / res.y, 0.5);
-      float corner = smoothstep(0.46, 0.64, abs(qm.x)) * smoothstep(0.52, 0.72, abs(qm.y));
-      float ell = smoothstep(0.84, 0.98, length(qm));
-      float tunnelMask = (1.0 - corner) * (1.0 - ell);
-      tunnelMask *= smoothstep(0.08, 0.18, rpS / max(shortSide, 1e-3));
-
-      // Layer 1 (farther): spread-out coloured lights at R_lights = 2.3333 R, moving at pattern speed
-      {
-        const float R_LIGHTS = 2.3333;
-        float zL = tubeZ * R_LIGHTS;
-        float lzL = log(max(zL, 1e-3));
-        const float LA = 14.0;
-        const float LZ = 2.6;
-        vec2 lp = vec2(mod((ta / TAU + 0.5) * LA, LA), (lzL + travelLog) * LZ);
-        vec2 lid = floor(lp);
-        lid.x = mod(lid.x, LA);
-        float hl = cbHash(lid + vec2(31.7, 19.3));
-        if (hl > 0.68) {
-          vec2 jit = vec2(cbHash(lid + vec2(5.1, 13.7)), cbHash(lid + vec2(17.9, 2.3))) * 0.36 + 0.32;
-          vec2 dl = fract(lp) - jit;
-          float rl = length(dl);
-          // Compact soft-edged glow reaching exact zero at r = 0.32 (no cell-edge seam, no full-screen fog)
-          float glowL = smoothstep(0.32, 0.0, rl);
-          glowL = glowL * glowL;
-          float coreL = smoothstep(0.11, 0.0, rl);
-          float hcl = cbHash(lid + vec2(23.1, 9.7));
-          vec3 lcol = cbVariantTint(vIdx, hcl);
-          float pulseL = 0.42 + 0.22 * kick + 0.12 * snare;
-          float depthFade = smoothstep(0.055 * shortSide, 0.16 * shortSide, rpS) * exp(-0.42 * max(lzE - 1.1, 0.0));
-          col += lcol * (glowL * 0.58 + coreL * 0.65) * pulseL * gapMask * depthFade * tunnelMask;
-        }
-      }
-
-      // Layer 2 (closer): bright tiny dots at R_outer = 1.667 R
-      {
-        const float R_OUT = 1.667;
-        float zOut = tubeZ * R_OUT;
-        float lzOut = log(max(zOut, 1e-3));
-        const float SA = 46.0;
-        const float SZ = 7.5;
-        vec2 sp = vec2(mod((ta / TAU + 0.5) * SA, SA), (lzOut + travelLog) * SZ);
-        vec2 sid = floor(sp);
-        sid.x = mod(sid.x, SA);
-        float hs = cbHash(sid + vec2(11.3, 27.9));
-        float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
-        float dens = mix(0.62, 0.30, smoothstep(0.2, 3.0, lzOut)) - 0.16 * midD;
-        if (hs > dens) {
-          vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
-          vec2 d = fract(sp) - jit;
-          vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
-          vec2 dpx = d / max(fw, vec2(1e-5));
-          float rpx = length(dpx);
-          float core = 1.0 - smoothstep(0.55, 1.45, rpx);
-          float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22;
-          float hc = cbHash(sid + vec2(17.1, 5.5));
-          vec3 tint = mix(vec3(1.0), cbVariantTint(vIdx, hc), 0.35);
-          float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
-          float bri = (3.15 + 0.90 * kick) * tw;
-          col += tint * (core + halo) * bri * gapMask * starFade * tunnelMask;
-        }
+      const float R_OUT = 1.667;
+      float zOut = tubeZ * R_OUT;
+      float lzOut = log(max(zOut, 1e-3));
+      float taO = atan(uvBase.y, uvBase.x) + rollExtra;
+      const float SA = 46.0;
+      const float SZ = 7.5;
+      vec2 sp = vec2(mod((taO / TAU + 0.5) * SA, SA), (lzOut + travelLog) * SZ);
+      vec2 sid = floor(sp);
+      sid.x = mod(sid.x, SA);
+      float hs = cbHash(sid + vec2(11.3, 27.9));
+      float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
+      float dens = mix(0.62, 0.30, smoothstep(0.2, 3.0, lzOut)) - 0.16 * midD;
+      if (hs > dens) {
+        vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
+        vec2 d = fract(sp) - jit;
+        vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
+        vec2 dpx = d / max(fw, vec2(1e-5));
+        float rpx = length(dpx);
+        float core = 1.0 - smoothstep(0.55, 1.45, rpx);
+        float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22;
+        float hc = cbHash(sid + vec2(17.1, 5.5));
+        vec3 tint = mix(vec3(1.0), cbVariantTint(vIdx, hc), 0.28);
+        float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
+        float bri = (3.15 + 0.90 * kick) * tw;
+        float rpS = length(tubeP);
+        float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rpS) * exp(-0.55 * max(lzE - 1.3, 0.0));
+        col += tint * (core + halo) * bri * gapMask * starFade;
       }
     }
   }
 
   float rp = length(tubeP);
-  float dim = exp(-0.32 * max(lzE - 1.45, 0.0));
-  float pinR = 0.042 * shortSide;
-  float pin = smoothstep(pinR * 0.45, pinR, rp);
+  float dim = exp(-0.30 * max(lzE - 1.55, 0.0));
+  float pinR = 0.036 * shortSide;
+  float pin = smoothstep(pinR * 0.40, pinR, rp);
   return col * dim * pin * dimScale;
 }
 
@@ -1585,38 +1585,28 @@ vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 
     col = mix(col, min(segCol, vec3(0.95)), mask * ringVis);
   }
 
+  // pass 5: same 30 silver/gold streaks on the ring-gate pass-through edge
+  {
+    float edgeR = bigInner;
+    float seg = (ta / TAU + 0.5) * 30.0;
+    float sidL = floor(seg);
+    float sfL = abs(fract(seg) - 0.5);
+    float halfW = 0.055;
+    float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
+    float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
+    float lenL = max(edgeR * 0.10, 7.0 * px);
+    float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - edgeR));
+    float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - edgeR));
+    float gold = mod(sidL, 2.0);
+    vec3 lineC = mix(vec3(0.86, 0.89, 0.94), vec3(1.00, 0.78, 0.32), gold);
+    float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(ta * 6.0 - t * 2.4 + sidL * 0.7));
+    float visL = smoothstep(0.20, 0.42, uGate) * smoothstep(0.012, 0.030, edgeR) * (1.0 - smoothstep(0.92, 1.0, uGate));
+    col += lineC * angGlow * radGlow * 0.28 * shimmer * visL;
+    col = mix(col, min(lineC * (1.15 + 0.45 * shimmer), vec3(1.0)), angCore * radCore * 0.92 * visL);
+  }
+
   float pinR = 0.025 * shortSide;
   col *= smoothstep(pinR * 0.40, pinR, rp);
-  return col;
-}
-
-// ---- Stage 3a pass 6: 30 concentric alternating silver/gold rings attached to tube space ----
-// Fixed depths along the stretch before the boundary; travel at exact pattern speed (never faster).
-vec3 applyTransitionRings(vec3 col, float lzE, vec2 tubeP, float shortSide, float remT, float uProg) {
-  const float DZ = 0.048;
-  const float Z_END = 0.34;
-  float z0 = remT + Z_END - 29.0 * DZ;
-  float uIdx = (lzE - z0) / DZ;
-  float k = floor(uIdx + 0.5);
-  if (k < 0.0 || k > 29.5) return col;
-  float lzK = z0 + k * DZ;
-  float fw = max(length(vec2(dFdx(lzE), dFdy(lzE))), 1e-4);
-  float dpx = abs(lzE - lzK) / fw;
-  float casing = (1.0 - smoothstep(1.2, 3.2, dpx)) * 0.48;
-  float core = 1.0 - smoothstep(0.55, 1.38, dpx);
-  float glow = (1.0 - smoothstep(1.1, 3.6, dpx)) * 0.45;
-  float gold = mod(k, 2.0);
-  vec3 silver = vec3(0.90, 0.93, 0.98);
-  vec3 goldC = vec3(1.00, 0.80, 0.30);
-  vec3 ringC = mix(silver, goldC, gold);
-  float ang = atan(tubeP.y, tubeP.x);
-  float shimmer = 0.82 + 0.28 * (0.5 + 0.5 * cos(ang * 4.0 - t * 2.2 + k * 0.9));
-  float rp = length(tubeP);
-  float pin = smoothstep(0.032 * shortSide, 0.068 * shortSide, rp);
-  float visR = smoothstep(0.0, 0.08, uProg) * pin;
-  col *= 1.0 - casing * visR;
-  col += ringC * glow * shimmer * visR;
-  col = mix(col, min(ringC * (1.18 + 0.30 * shimmer), vec3(1.08)), core * 0.95 * visR);
   return col;
 }
 
@@ -1676,7 +1666,7 @@ vec3 burningSky(){
   vec3 col;
   bool outChrome = uBsM.x > 0.5;
   bool inChrome  = uBsM.y > 0.5;
-  // ---- stage 2g2 + 3a pass 6: expanding-hole aperture (1) or segmented ring gate (2), + 30 tube-space rings ----
+  // ---- stage 2g2 + 3a: expanding-hole aperture (1) or segmented ring gate (2) ----
   if (uBsP0.x > 1.5) {
     float pDimIn = uBsP0.z;
     float pNextT = uBsP0.w;
@@ -1688,7 +1678,7 @@ vec3 burningSky(){
       cOut = outChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     }
     vec3 cIn = vec3(0.0);
     float bigInner = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
@@ -1696,17 +1686,16 @@ vec3 burningSky(){
       cIn = inChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     }
     col = renderRingGate(uvBase, tubeP, shortSide, uGate, cOut, cIn);
-    if (uBsN.w > 0.5) col = applyTransitionRings(col, lzE, tubeP, shortSide, uBsN.z, uGate);
   } else if (uBsP0.x > 0.5) {
     float pRad = uBsP0.y;
     float pDimIn = uBsP0.z;
     float pNextT = uBsP0.w;
     float rp = length(tubeP);
     float px = 1.0 / res.y;
-    float band = 2.5 * px;
+    float band = max(2.5 * px, max(pRad * 0.20, 14.0 * px)); // wide enough for the radial streaks
     float nwIO = uBsP1.w;
     float nwV = uBsP2.x, nwB = uBsP2.y, nwD = uBsP2.z, nwK = uBsP2.w;
 
@@ -1714,30 +1703,48 @@ vec3 burningSky(){
       col = inChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     } else if (rp > pRad + band) {
       col = outChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     } else {
       vec3 cOut = outChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0);
+                         wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
       vec3 cIn = inChrome
         ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0);
-      float edge = smoothstep(pRad - 1.0 * px, pRad + 1.0 * px, rp);
-      col = mix(cIn, cOut, edge);
+                         nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
+      float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
+      col = mix(cOut, cIn, edge);
+      // pass 5: 30 thin silver/gold radial streaks around the aperture edge (no blended rim line)
+      float rimAng = atan(tubeP.y, tubeP.x);
+      float seg = (rimAng / TAU + 0.5) * 30.0;
+      float sidL = floor(seg);
+      float sfL = abs(fract(seg) - 0.5);
+      float halfW = 0.055;                       // angular half-width in segment units
+      float angCore = 1.0 - smoothstep(halfW * 0.45, halfW, sfL);
+      float angGlow = 1.0 - smoothstep(halfW, halfW * 2.4, sfL);
+      float lenL = max(pRad * 0.16, 12.0 * px);   // streaks scale with the aperture
+      float radCore = 1.0 - smoothstep(lenL * 0.55, lenL, abs(rp - pRad));
+      float radGlow = 1.0 - smoothstep(lenL * 0.7, lenL * 1.55, abs(rp - pRad));
+      float gold = mod(sidL, 2.0);
+      vec3 silver = vec3(0.86, 0.89, 0.94);
+      vec3 goldC = vec3(1.00, 0.78, 0.32);
+      vec3 lineC = mix(silver, goldC, gold);
+      float shimmer = 0.72 + 0.38 * (0.5 + 0.5 * cos(rimAng * 6.0 - t * 2.4 + sidL * 0.7));
+      float visL = smoothstep(0.012, 0.030, pRad);
+      col += lineC * angGlow * radGlow * 0.55 * shimmer * visL;
+      col = mix(col, min(lineC * (1.35 + 0.55 * shimmer), vec3(1.15)), angCore * radCore * visL);
     }
-    if (uBsN.w > 0.5) col = applyTransitionRings(col, lzE, tubeP, shortSide, uBsN.z, uBsM.z);
   } else {
     col = outChrome
       ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
       : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
-                       wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0);
+                       wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0, uBsN.z);
   }
 
   // filmic shoulder: no flat clip
@@ -1892,13 +1899,17 @@ export function DEFAULT_DRIVER(t){
   return {...S, beat:[k,age]};
 }
 let DRIVER = DEFAULT_DRIVER;
-// ---- pass 6: visual sub-scenes <= 10 s, 5 chrome variants (no repeats), tube-space rings, chrome travel floor ----
+// ---- pass 5: visual sub-scenes <= 10 s, and chrome travel floored at the reference speed ----
 // Stage 1 analysis is untouched. This wraps the driver and only changes which visual look is shown.
 const REF_LOGR_MIN = 1.33;          // reference chrome min d(log radius)/dt, clip t=20-21.6
 const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
-const CHROME_VAR_NAMES = ['red-cyan', 'blue-white', 'magenta-teal', 'amber-white', 'green-cyan'];
 function wrapVisualDriver(fn) {
-  if (!fn || fn.__pass6) return fn;
+  if (!fn || fn.__pass7) return fn;
+  const REF_LOGR_MIN = 0.72;
+  const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
+  const MAX_SCENE_LEN = 15.0;
+  const CHROME_VAR_NAMES = ['red-cyan', 'blue-white', 'magenta-teal', 'amber-white', 'green-cyan'];
+  const PAL_NAMES = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
   let plan = null;
   const weightsFor = (label) => ({
     wIntro: label === 'intro' ? 1 : 0,
@@ -1918,46 +1929,111 @@ function wrapVisualDriver(fn) {
     const barDur = 4 * (60 / bpm);
     const sections = data.sections;
     const bars = [];
-    const travelArr = new Float64Array(N);
     for (let i = 0; i < N; i++) {
       const q = fn(i / AFPS);
       const bs = q && q.bs;
       if (!bs) return null;
-      travelArr[i] = bs.travel || 0;
       if (bs.isDownbeat) bars.push(i / AFPS);
     }
-    const scenes = [];
-    const lookCounters = { verse: 0, drop: 0, breakdown: 0, buildup: 0, intro: 0, outro: 0 };
-    const palNames = ['blue-gold', 'crimson-ember', 'cyan-violet', 'orange-indigo'];
-    let chromeVarCursor = 0;
-    let lastChromeVar = -1;
-    const nextChromeVar = () => {
-      let v = chromeVarCursor % CHROME_VAR_NAMES.length;
-      if (v === lastChromeVar) v = (v + 1) % CHROME_VAR_NAMES.length;
-      chromeVarCursor++;
-      lastChromeVar = v;
-      return v;
+
+    // Pools of >= 4 distinct looks per energy class (deterministic rotation, never repeat prev, never ping-pong with prevPrev)
+    const pools = {
+      intro: [
+        { look: 'intro:lotus-cyan',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'intro:lotus-violet',    chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('intro') },
+        { look: 'intro:wireframe-indigo',chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'intro:wireframe-amber', chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
+      ],
+      outro: [
+        { look: 'outro:lotus-cyan',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'outro:wireframe-indigo',chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'outro:lotus-violet',    chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('outro') },
+        { look: 'outro:wireframe-amber', chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
+      ],
+      verse: [
+        { look: 'verse:stained-cobalt',        chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'verse:chrome:red-cyan',       chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'verse:stained-teal',          chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('verse') },
+        { look: 'verse:chrome:blue-white',     chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'verse:chrome:magenta-teal',   chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'verse:chrome:amber-white',    chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'verse:chrome:green-cyan',     chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('verse') },
+      ],
+      buildup: [
+        { look: 'buildup:stained-copper',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'buildup:chrome:green-cyan',   chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'buildup:stained-magenta',     chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('buildup') },
+        { look: 'buildup:chrome:amber-white',  chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'buildup:chrome:red-cyan',     chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'buildup:chrome:blue-white',   chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'buildup:chrome:magenta-teal', chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('buildup') },
+      ],
+      drop: [
+        { look: 'drop:crimson-ember',  chrome: 0, chromeVar: 0, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'drop:cyan-violet',    chrome: 0, chromeVar: 0, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'drop:orange-indigo',  chrome: 0, chromeVar: 0, pal: 3, style: 0, w: weightsFor('drop') },
+        { look: 'drop:blue-gold',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('drop') },
+      ],
+      breakdown: [
+        { look: 'breakdown:wireframe-indigo', chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'breakdown:lotus-cyan',       chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'breakdown:wireframe-amber',  chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
+        { look: 'breakdown:lotus-violet',     chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('intro') },
+      ],
     };
+    const cursors = { intro: 0, outro: 0, verse: 0, buildup: 0, drop: 0, breakdown: 0 };
+    let prevLook = null;
+    let prevPrevLook = null;
+    let lastChromeVar = -1;
+
+    const pickLook = (label, preferChrome) => {
+      const pool = pools[label] || pools.verse;
+      const cur = cursors[label] || 0;
+      const n = pool.length;
+      // Search deterministically from cursor; forbid prevLook, prevPrevLook (no ping-pong), and back-to-back same chromeVar
+      for (let pass = 0; pass < 2; pass++) {
+        for (let step = 0; step < n; step++) {
+          const idx = (cur + step) % n;
+          const cand = pool[idx];
+          if (cand.look === prevLook || cand.look === prevPrevLook) continue;
+          if (cand.chrome && cand.chromeVar === lastChromeVar) continue;
+          if (pass === 0 && preferChrome && !cand.chrome) continue;
+          cursors[label] = (idx + 1) % n;
+          prevPrevLook = prevLook;
+          prevLook = cand.look;
+          if (cand.chrome) lastChromeVar = cand.chromeVar;
+          return cand;
+        }
+      }
+      const cand = pool[cur % n];
+      cursors[label] = (cur + 1) % n;
+      prevPrevLook = prevLook;
+      prevLook = cand.look;
+      if (cand.chrome) lastChromeVar = cand.chromeVar;
+      return cand;
+    };
+
+    const scenes = [];
     for (let si = 0; si < sections.length; si++) {
       const sec = sections[si];
       const t0 = sec.start, t1 = sec.end;
       const len = t1 - t0;
       const cuts = [t0];
-      if (len > 10.0 + 1e-6) {
-        let chunkBars = 4;
-        if (8 * barDur <= 10.0 && 4 * barDur < 3.2) chunkBars = 8;
+      if (len > MAX_SCENE_LEN + 1e-6) {
+        // Cut on 8-bar boundaries when <= 15s (at 150 BPM, 8 bars = 12.8s), else 4-bar boundaries
+        let chunkBars = (8 * barDur <= MAX_SCENE_LEN) ? 8 : 4;
         const target = chunkBars * barDur;
         let cursor = t0;
-        while (t1 - cursor > 10.0 + 1e-6) {
+        while (t1 - cursor > MAX_SCENE_LEN + 1e-6) {
           const want = cursor + target;
           let best = null;
           for (const b of bars) {
-            if (b <= cursor + 1.0 || b >= t1 - 0.8) continue;
-            if (b - cursor > 10.0) continue;
+            if (b <= cursor + 1.5 || b >= t1 - 1.2) continue;
+            if (b - cursor > MAX_SCENE_LEN) continue;
             const d = Math.abs(b - want);
             if (best === null || d < Math.abs(best - want)) best = b;
           }
-          if (best === null) best = Math.min(cursor + Math.min(target, 9.6), t1);
+          if (best === null) best = Math.min(cursor + Math.min(target, MAX_SCENE_LEN - 0.5), t1);
           if (best <= cursor + 0.5) break;
           cuts.push(best);
           cursor = best;
@@ -1968,86 +2044,54 @@ function wrapVisualDriver(fn) {
         const a = cuts[k], b = cuts[k + 1];
         const mid = fn((a + b) * 0.5).bs;
         const label = sec.label;
-        const idx = lookCounters[label] || 0;
-        lookCounters[label] = idx + 1;
-        let look = label;
-        let chrome = mid.chrome > 0.5 ? 1 : 0;
-        let chromeVar = 0;
-        let swap = null;
-        let pal = mid.palette | 0;
-        let w = weightsFor(label);
-        if (label === 'verse') {
-          const cycle = ['stained-a', 'stained-b', 'chrome'];
-          const pick = chrome ? ['chrome', 'stained-a', 'chrome', 'stained-b'][idx % 4] : cycle[idx % 3];
-          chrome = pick === 'chrome' ? 1 : 0;
-          if (chrome) {
-            chromeVar = nextChromeVar();
-            look = 'verse:chrome:' + CHROME_VAR_NAMES[chromeVar];
-          } else {
-            look = 'verse:' + pick;
-            swap = pick === 'stained-b' ? 1 : 0;
-          }
-        } else if (label === 'drop') {
-          if (k === 0) pal = mid.palette | 0;
-          else pal = ((mid.palette | 0) + k) % 4;
-          look = 'drop:' + palNames[pal];
-          chrome = 0;
-        } else if (label === 'breakdown') {
-          const lotus = idx % 2 === 1;
-          look = lotus ? 'breakdown:lotus' : 'breakdown:wireframe';
-          if (lotus) w = weightsFor('intro');
-          chrome = 0;
-        } else if (label === 'buildup') {
-          const pick = chrome ? (idx % 2 === 0 ? 'chrome' : 'stained') : (idx % 2 === 0 ? 'stained' : 'chrome');
-          if (cuts.length > 2) chrome = pick === 'chrome' ? 1 : 0;
-          if (chrome) {
-            chromeVar = nextChromeVar();
-            look = 'buildup:chrome:' + CHROME_VAR_NAMES[chromeVar];
-          } else {
-            look = 'buildup:stained';
-          }
-        } else if (label === 'intro' || label === 'outro') {
-          const alt = idx % 2 === 1;
-          look = alt ? label + ':wireframe' : label + ':lotus';
-          if (alt) w = weightsFor('breakdown');
-          chrome = 0;
-        }
-        scenes.push({ start: a, end: b, label, look, chrome, chromeVar, swap, pal, w, sectionChrome: mid.chrome > 0.5 ? 1 : 0 });
+        const wantChrome = (label === 'verse' || label === 'buildup') && (mid.chrome > 0.5) && !(si === 1 && k === 0);
+        const picked = pickLook(label, wantChrome);
+        scenes.push({
+          start: a, end: b, len: b - a, label,
+          look: picked.look,
+          chrome: picked.chrome,
+          chromeVar: picked.chromeVar,
+          pal: picked.pal,
+          style: picked.style,
+          w: picked.w,
+          sectionChrome: mid.chrome > 0.5 ? 1 : 0,
+        });
       }
     }
-    for (const s of scenes) s.len = s.end - s.start;
 
-    const srcPortals = (st.scene && st.scene.portals) ? st.scene.portals : [];
-    const portals = srcPortals.map(p => ({ ...p }));
     const sceneAt = (t) => {
       for (let i = 0; i < scenes.length; i++) if (t >= scenes[i].start - 1e-6 && t < scenes[i].end - 1e-6) return i;
       return scenes.length - 1;
     };
+
+    // Build portals for EVERY scene boundary (sync existing section portals + add internal cut portals)
+    const srcPortals = (st.scene && st.scene.portals) ? st.scene.portals : [];
+    const portals = [];
     for (let i = 1; i < scenes.length; i++) {
       const prev = scenes[i - 1], next = scenes[i];
-      const boundary = Math.abs(prev.end - next.start) < 1e-4 && sections.some(sc => Math.abs(sc.start - next.start) < 0.02);
-      if (boundary) continue;
-      if (portals.some(p => Math.abs(p.t - next.start) < 0.05)) continue;
-      const lead = Math.min(1.5 * barDur, Math.max(0.7, prev.len - 0.35));
+      const existing = srcPortals.find(p => Math.abs(p.t - next.start) < 0.08);
+      const lead = existing ? existing.lead : Math.min(1.5 * barDur, Math.max(0.7, prev.len - 0.35));
+      const pType = existing ? existing.portalType : 'aperture';
       portals.push({
         t: next.start,
         lead,
-        portalType: 'aperture',
+        portalType: pType,
         nextChrome: next.chrome,
         nextChromeVar: next.chromeVar,
         nextW: next.w,
         nextPal: next.pal,
+        nextStyle: next.style,
         nextTension: next.label === 'buildup' ? 0.25 : 0,
-        dimIn: 1.0,
-        rimCol: [0.8, 0.8, 0.85],
-        sub: true,
+        dimIn: existing ? existing.dimIn : 1.0,
+        rimCol: existing ? existing.rimCol : [0.8, 0.8, 0.85],
+        fromLook: prev.look,
+        toLook: next.look,
       });
     }
     portals.sort((a, b) => a.t - b.t);
 
-    // chrome travel: integrate a speed whose log-radius rate never drops below the reference minimum
+    // Chrome travel: floor at reference minimum speed, scale with music energy
     const chromeDepth = new Float64Array(N);
-    const chromeLog = new Float64Array(N);
     let depth = 0;
     const floorV = REF_LOGR_MIN / CHROME_LOG_PER_TRAVEL;
     let kickAcc = 0;
@@ -2063,25 +2107,27 @@ function wrapVisualDriver(fn) {
       const v = floorV * energy;
       depth += v / AFPS;
       chromeDepth[i] = depth;
-      chromeLog[i] = depth * CHROME_LOG_PER_TRAVEL;
     }
-    const sampleArr = (arr, tt) => {
-      const f = Math.max(0, Math.min(N - 1, tt * AFPS));
-      const i0 = Math.floor(f), i1 = Math.min(N - 1, i0 + 1);
-      const a = f - i0;
-      return arr[i0] * (1 - a) + arr[i1] * a;
-    };
+
     const timeline = scenes.map(s => ({
       start: +s.start.toFixed(3), end: +s.end.toFixed(3), length: +s.len.toFixed(3),
-      section: s.label, look: s.look, chrome: s.chrome, chromeVar: s.chrome ? s.chromeVar : -1, palette: s.pal,
+      section: s.label, look: s.look, chrome: s.chrome, chromeVar: s.chromeVar, palette: s.pal, style: s.style,
     }));
     const maxLen = Math.max(...timeline.map(s => s.length));
     let repeatFound = false;
+    let pingPongFound = false;
     for (let i = 1; i < timeline.length; i++) {
-      if (timeline[i].chrome && timeline[i - 1].chrome && timeline[i].chromeVar === timeline[i - 1].chromeVar) repeatFound = true;
+      if (timeline[i].look === timeline[i - 1].look) repeatFound = true;
+      if (i >= 2 && timeline[i].look === timeline[i - 2].look) pingPongFound = true;
     }
-    if (typeof window !== 'undefined') window.__visualScenes = { timeline, maxLen, ok: maxLen <= 10.0 + 1e-6 && !repeatFound, repeatFound, bpm, barDur, variants: CHROME_VAR_NAMES };
-    return { scenes, portals, chromeDepth, chromeLog, travelArr, sampleArr, AFPS, N, sceneAt };
+    const poolSizes = {};
+    for (const k of Object.keys(pools)) poolSizes[k] = pools[k].length;
+    const sameLookPortal = portals.some(p => p.fromLook === p.toLook);
+    const ok = (maxLen <= MAX_SCENE_LEN + 1e-6) && !repeatFound && !pingPongFound && !sameLookPortal;
+    if (typeof window !== 'undefined') {
+      window.__visualScenes = { timeline, portals: portals.map(p => ({ t: +p.t.toFixed(3), type: p.portalType, from: p.fromLook, to: p.toLook })), maxLen, repeatFound, pingPongFound, sameLookPortal, poolSizes, ok, bpm, barDur };
+    }
+    return { scenes, portals, chromeDepth, AFPS, N, sceneAt };
   }
 
   const wrapped = function driver(t) {
@@ -2092,19 +2138,26 @@ function wrapVisualDriver(fn) {
     const bs = { ...out.bs };
     const i = plan.sceneAt(t);
     const sc = plan.scenes[i];
-    const applyLook = (scene, target) => {
-      target.wIntro = scene.w.wIntro; target.wVerse = scene.w.wVerse; target.wBuild = scene.w.wBuild;
-      target.wDrop = scene.w.wDrop; target.wBreak = scene.w.wBreak; target.wOutro = scene.w.wOutro;
-      target.chrome = scene.chrome;
-      target.chromeVar = (typeof window !== 'undefined' && typeof window.__forceChromeVar === 'number') ? window.__forceChromeVar : scene.chromeVar;
-      if (scene.swap !== null && scene.swap !== undefined) target.swap = scene.swap;
-      if (scene.label === 'drop' || scene.look.startsWith('drop:')) {
-        target.palette = scene.pal;
-        target.palW = [0, 1, 2, 3].map(k => k === (scene.pal | 0) ? 1 : 0);
+    bs.wIntro = sc.w.wIntro; bs.wVerse = sc.w.wVerse; bs.wBuild = sc.w.wBuild;
+    bs.wDrop = sc.w.wDrop; bs.wBreak = sc.w.wBreak; bs.wOutro = sc.w.wOutro;
+    bs.chrome = sc.chrome;
+    bs.chromeVar = sc.chromeVar;
+    bs.lookStyle = sc.style;
+    if (sc.label === 'drop' || sc.look.startsWith('drop:')) {
+      bs.palette = sc.pal;
+      bs.palW = [0, 1, 2, 3].map(k => k === (sc.pal | 0) ? 1 : 0);
+    }
+    if (typeof window !== 'undefined') {
+      if (window.__forceChromeVar !== undefined && window.__forceChromeVar !== null) {
+        bs.chrome = 1;
+        bs.chromeVar = window.__forceChromeVar | 0;
       }
-    };
-    applyLook(sc, bs);
-    bs.chromeTravel = plan.sampleArr(plan.chromeDepth, t);
+      if (window.__forceSwap !== undefined && window.__forceSwap !== null) {
+        bs.swap = Number(window.__forceSwap);
+      }
+    }
+    const ci = Math.max(0, Math.min(plan.N - 1, Math.round(t * plan.AFPS)));
+    bs.chromeTravel = plan.chromeDepth[ci];
 
     let active = null;
     for (const p of plan.portals) {
@@ -2114,29 +2167,25 @@ function wrapVisualDriver(fn) {
         const dimIn = p.dimIn < 0.99 ? (0.72 + 0.14 * u * u) : 1.0;
         const nextPalW = [0, 0, 0, 0]; nextPalW[p.nextPal | 0] = 1;
         const pType = p.portalType === 'ring-gate' ? 2 : 1;
-        const remT = bs.chrome > 0.5
-          ? Math.max(0, plan.sampleArr(plan.chromeLog, p.t) - plan.sampleArr(plan.chromeLog, t))
-          : Math.max(0, plan.sampleArr(plan.travelArr, p.t) - plan.sampleArr(plan.travelArr, t));
-        active = { active: pType, u, rad, dimIn, nextTension: p.nextTension || 0, rimCol: p.rimCol, nextW: p.nextW, nextPalW, nextChrome: p.nextChrome ? 1 : 0, nextChromeVar: p.nextChromeVar || 0, remT, t: p.t };
+        active = {
+          active: pType, u, rad, dimIn,
+          nextTension: p.nextTension || 0, rimCol: p.rimCol,
+          nextW: p.nextW, nextPalW,
+          nextChrome: p.nextChrome ? 1 : 0,
+          nextChromeVar: p.nextChromeVar || 0,
+          nextStyle: p.nextStyle || 0,
+          t: p.t,
+        };
         break;
       }
     }
-    if (active) {
-      const ni = plan.sceneAt(active.t + 1e-3);
-      const ns = plan.scenes[ni];
-      active.nextChrome = ns.chrome;
-      active.nextChromeVar = ns.chromeVar;
-      active.nextW = ns.w;
-      active.nextPalW = [0, 1, 2, 3].map(k => k === (ns.pal | 0) ? 1 : 0);
-      bs.portal = active;
-    } else {
-      bs.portal = null;
-    }
+    bs.portal = active;
     return { ...out, bs };
   };
-  wrapped.__pass6 = true;
+  wrapped.__pass7 = true;
   return wrapped;
 }
+
 export function setDriver(fn){ DRIVER = wrapVisualDriver(fn) || DEFAULT_DRIVER; }
 export function start(canvas){
   const gl = canvas.getContext('webgl2',{preserveDrawingBuffer:true, antialias:false});
@@ -2190,11 +2239,11 @@ export function start(canvas){
         const npw = ap.nextPalW || [1,0,0,0];
         gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
         gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, bs.chromeTravel||0);
-        gl.uniform4f(BU.uBsN, bs.chromeVar||0, ap.nextChromeVar||0, ap.remT||0, 1);
+        gl.uniform4f(BU.uBsN, bs.chromeVar||0, ap.nextChromeVar||0, bs.lookStyle||0, ap.nextStyle||0);
       } else {
         gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
         gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, bs.chromeTravel||0);
-        gl.uniform4f(BU.uBsN, bs.chromeVar||0, 0, 0, 0);
+        gl.uniform4f(BU.uBsN, bs.chromeVar||0, 0, bs.lookStyle||0, 0);
       }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
