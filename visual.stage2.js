@@ -2296,6 +2296,47 @@ vec3 burningSky(){
     col = applyRimRings(col, tubeP, uBsP0.y, trv8, vis8);
   }
 
+  // ---- pass 13: music-reactive lights/colours (uniforms only; envelopes come from the precomputed analysis) ----
+  {
+    float rK = clamp(uBsB.x, 0.0, 1.0);          // kick envelope: instant attack, 220 ms decay
+    float rS = clamp(uBsB.y, 0.0, 1.0);          // snare/clap envelope
+    float rH = clamp(uBsB.z, 0.0, 1.0);          // hat envelope
+    float rSub = clamp(uBsA.x, 0.0, 1.0);        // sub/bass band
+    float rMid = clamp(uBsA.z, 0.0, 1.0);        // mids (vocals)
+    float rE = clamp(uBsC.y, 0.0, 1.0);          // section energy
+    float rL = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    float rMx = max(col.r, max(col.g, col.b)), rMn = min(col.r, min(col.g, col.b));
+    float rSat = (rMx - rMn) / max(rMx, 1e-3);
+    float rHole = smoothstep(0.035, 0.11, length(tubeP));          // keep the central hole dark
+    float rLit = smoothstep(0.02, 0.12, rL);                        // only lit pixels react
+    float rEmit = smoothstep(0.10, 0.55, rL);                       // main emitters
+    // energy: brightness ceiling rises in drops, dims in breakdowns
+    float rGain = mix(0.86, 1.08, smoothstep(0.15, 0.85, rE));
+    // sub/bass: glow + saturation breathe
+    float rBass = rSub - 0.40;
+    rGain *= 1.0 + 0.16 * rBass;
+    // kick: emitters flash (amplitude capped; weighted to bright emitters, so no full-screen strobe)
+    rGain *= 1.0 + 1.60 * rK * (0.25 + 0.75 * rEmit);
+    col *= mix(1.0, rGain, rHole * rLit);
+    float rSatK = clamp(1.0 + 0.30 * rBass + 0.20 * rK * rEmit, 0.75, 1.35);
+    col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, mix(1.0, rSatK, rHole));
+    // secondary colour = saturated mid-bright pixels
+    float rSec = smoothstep(0.25, 0.60, rSat) * smoothstep(0.05, 0.25, rL) * (1.0 - smoothstep(0.70, 0.95, rL));
+    // mids/vocals: slight hue drift of the secondary colour (+/- ~12 deg)
+    float rAng = (rMid - 0.5) * 0.42 * rSec * rHole;
+    { const vec3 k = vec3(0.5773503); float c = cos(rAng), sn = sin(rAng);
+      col = max(col * c + cross(k, col) * sn + k * dot(k, col) * (1.0 - c), 0.0); }
+    // snare/clap: white-metal glint on the secondary colour
+    col = mix(col, vec3(0.93, 0.95, 1.0) * max(rMx, 0.35), 0.50 * rS * rSec * rHole);
+    // hats: tiny sparkles on the outer bright dots
+    float rOuter = smoothstep(0.22, 0.42, length(scrP));
+    float rDot = smoothstep(0.45, 0.80, rL);
+    vec2 rCell = floor(gl_FragCoord.xy / 2.0);
+    float rRnd = fract(sin(dot(rCell, vec2(12.9898, 78.233)) + floor(t * 30.0) * 0.37) * 43758.5453);
+    float rSpk = step(0.86, rRnd) * rDot * rOuter * rH * rHole;
+    col += vec3(1.0, 0.98, 0.93) * rSpk * 0.45;
+    col = max(col, 0.0);
+  }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
   col += (bayer4(gl_FragCoord.xy) - .5)/255.;
