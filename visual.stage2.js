@@ -2315,9 +2315,113 @@ vec3 renderGlass16(vec2 tubeP) {
   return col;
 }
 
+
+// ---- pass 17: cosmic vortex (27) ----
+float v17Hash(vec2 c) {
+  uint h = uint(int(c.x) + 4096) * 374761393u + uint(int(c.y) + 4096) * 668265263u + 1442695041u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  h ^= h >> 16;
+  return float(h & 1023u) / 1023.0;
+}
+float v17Noise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = v17Hash(i);
+  float b = v17Hash(i + vec2(1.0, 0.0));
+  float c = v17Hash(i + vec2(0.0, 1.0));
+  float d = v17Hash(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+}
+vec3 renderVortex17(vec2 tubeP) {
+  float r = length(tubeP);
+  float lr = log(max(r, 1e-3));
+  float ang = atan(tubeP.y, tubeP.x);
+  float travel = gChromeTravel * (2.45 / 5.2);
+  vec3 hits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
+  float kick = clamp(hits.x, 0.0, 1.0);          // 75 ms decay
+  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);
+  float mids = clamp(uBsA.z, 0.0, 1.0);
+  float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
+
+  float ph = ang + 2.15 * lr - 1.05 * travel;
+  // 3 octaves of value noise, warped by the swirl phase
+  // cos/sin of the swirl phase keeps the noise continuous across the atan branch cut
+  vec2 q = vec2(cos(ph), sin(ph)) * 1.55 + vec2(lr * 0.55, -lr * 0.85 + travel * 0.15);
+  float n1 = v17Noise(q);
+  float n2 = v17Noise(q * 2.05 + vec2(n1 * 1.4, -n1 * 0.8) + 3.1);
+  float n3 = v17Noise(q * 4.10 + vec2(-n2, n2) * 1.2 + 7.7);
+  float neb = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+  float arms = 0.5 + 0.5 * sin(ph * 2.0 + neb * 3.2);
+  float dens = smoothstep(0.36, 0.82, neb * 0.72 + arms * 0.34);
+  dens *= 0.55 + 0.45 * arms;
+
+  // purple, teal, orange; mids drift the hue among them
+  float hue = fract(neb * 0.85 + arms * 0.25 + mids * 0.66 + lr * 0.04);
+  vec3 purp = vec3(0.55, 0.16, 0.95);
+  vec3 teal = vec3(0.10, 0.85, 0.78);
+  vec3 oran = vec3(1.00, 0.46, 0.12);
+  vec3 cA = mix(purp, teal, smoothstep(0.00, 0.38, hue));
+  vec3 cB = mix(teal, oran, smoothstep(0.38, 0.72, hue));
+  vec3 nebCol = mix(cA, cB, smoothstep(0.34, 0.70, hue));
+  nebCol = mix(nebCol, purp, smoothstep(0.78, 1.00, hue) * 0.65);
+
+  vec3 col = vec3(0.004, 0.003, 0.012);
+  float bright = 0.42 + 1.05 * kick + 0.35 * bass;
+  col += nebCol * dens * bright * (0.55 + 0.55 * smoothstep(0.04, 0.35, r));
+  // faint swirl filaments
+  float fil = pow(arms, 6.0) * dens;
+  col += mix(nebCol, vec3(1.0), 0.25) * fil * 0.35 * bright;
+
+  // sparse star field, twinkle on highs
+  vec2 suv = gl_FragCoord.xy / res.y;
+  vec2 sid = floor(suv * 42.0);
+  vec2 sf = fract(suv * 42.0) - 0.5;
+  float sh = v17Hash(sid);
+  float sh2 = v17Hash(sid + vec2(13.0, 5.0));
+  vec2 soff = (vec2(sh, sh2) - 0.5) * 0.55;
+  float sd = length(sf - soff);
+  float star = step(0.90, sh) * exp(-sd * sd * 180.0);
+  float tw = 0.45 + 0.55 * sin(t * 9.0 + sh * 40.0);
+  tw = mix(0.55, tw, 0.35 + 0.65 * highs);
+  vec3 starCol = mix(vec3(0.85, 0.90, 1.0), nebCol, 0.25);
+  col += starCol * star * tw * (0.7 + 1.5 * highs);
+
+  // side portal rings in screen space, left and right of the frame
+  vec2 scr = (gl_FragCoord.xy - 0.5 * res) / res.y;
+  float rot = t * 0.35;
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float side = (i == 1) ? 1.0 : -1.0;
+    vec2 c = vec2(side * 0.195, (i == 0) ? 0.30 : (i == 1 ? -0.06 : -0.34));
+    float rad = 0.072 + 0.010 * fi;
+    float ell = 0.62;
+    float ca = cos(rot + fi * 0.8);
+    float sa = sin(rot + fi * 0.8);
+    vec2 d = scr - c;
+    vec2 e = vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
+    e.x /= ell;
+    float ed = length(e) / rad;
+    float rim = exp(-pow((ed - 1.0) * 16.0, 2.0));
+    float inner = (1.0 - smoothstep(0.15, 0.95, ed)) * 0.22;
+    float glow = exp(-abs(ed - 1.0) * 5.0) * 0.35;
+    vec3 pc = (i == 0) ? teal : (i == 1 ? purp : oran);
+    { const vec3 kk = vec3(0.5773503); float h = (mids - 0.5) * 0.7; float cs = cos(h), sn = sin(h);
+      pc = max(pc * cs + cross(kk, pc) * sn + kk * dot(kk, pc) * (1.0 - cs), 0.0); }
+    float flash = 0.75 + 1.8 * kick + 0.45 * bass;
+    col += pc * (rim * 1.55 * flash + glow * 0.9 + inner * (0.7 + 0.6 * kick));
+    col += vec3(1.0) * rim * 0.25 * flash;
+  }
+
+  float centre = smoothstep(0.018, 0.080, r);
+  col *= centre;
+  return col;
+}
+
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
+  if (varF > 26.5) return renderVortex17(tubeP); // pass 17 cosmic vortex
   if (varF > 25.5) return renderGlass16(tubeP);  // pass 16 liquid glass swirl
   if (varF > 24.5) return renderWire15(tubeP);   // pass 15 neon wireframe polyhedra tunnel
   if (varF > 22.5) return renderHelix14(tubeP, varF > 23.5 ? 1.0 : 0.0);   // pass 14 helix families
@@ -3154,6 +3258,34 @@ function wrapVisualDriver(fn) {
           const count = scenes.filter(sc => sc.look === cur).length;
           if (count < 2) continue;
           scenes[i].look = gLook; scenes[i].chrome = 1; scenes[i].chromeVar = 26;
+          placed = true;
+        }
+      }
+    }
+
+
+    // pass 17: guarantee the cosmic vortex appears at least once.
+    // Every existing look now occurs once, so split a long scene instead of replacing one.
+    {
+      const vLook = 'chrome:cosmic-vortex';
+      if (!scenes.some(sc => sc.look === vLook)) {
+        let placed = false;
+        for (let i = 1; i < scenes.length - 1 && !placed; i++) {
+          const cur = scenes[i];
+          if (cur.look.startsWith('chrome:helix-') || cur.look === 'chrome:wire-neon' || cur.look === 'chrome:glass-swirl') continue;
+          const len = cur.end - cur.start;
+          if (len < 6.0) continue;
+          const mid = cur.start + len * 0.5;
+          if (mid - cur.start < 2.4 || cur.end - mid < 2.4) continue;
+          const prev1 = scenes[i - 1].look;
+          const next1 = scenes[i + 1].look, next2 = i + 2 < scenes.length ? scenes[i + 2].look : null;
+          if (vLook === cur.look || vLook === prev1 || vLook === next1 || vLook === next2) continue;
+          const second = Object.assign({}, cur, {
+            start: mid, len: cur.end - mid, look: vLook, chrome: 1, chromeVar: 27,
+          });
+          cur.end = mid;
+          cur.len = mid - cur.start;
+          scenes.splice(i + 1, 0, second);
           placed = true;
         }
       }
