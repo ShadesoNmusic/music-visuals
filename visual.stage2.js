@@ -1557,7 +1557,26 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float dotR = length(vec2(dAng * 1.35, (wf - 0.5) * 4.2));
       float dCore = 1.0 - smoothstep(0.10, 0.24, dotR);
       float dGlow = exp(-dotR * dotR * 6.5);
-      col += mix(vec3(1.00, 0.22, 0.30), vec3(1.00, 0.94, 0.96), dCore) * (dGlow * 0.95 + dCore * 1.45) * (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
+      // Pass 10b: metallic beads - sphere normal, specular, bevel rim, dark lower edge (thickness), dark-to-bright gradient
+      vec2 dq = vec2(dAng * 1.35, (wf - 0.5) * 4.2);
+      float rr = clamp(dotR / 0.24, 0.0, 1.0);
+      vec2 nxy = dq / max(dotR, 1e-3) * rr;
+      float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+      vec3 nrm = vec3(nxy, nz);
+      float diff = clamp(dot(nrm, normalize(vec3(-0.45, 0.55, 0.70))), 0.0, 1.0);
+      float specB = pow(clamp(dot(nrm, normalize(vec3(-0.35, 0.45, 0.82))), 0.0, 1.0), 18.0);
+      float bead = 1.0 - smoothstep(0.20, 0.27, dotR);
+      float bevelB = smoothstep(0.13, 0.20, dotR) * bead;                 // raised rim
+      float thickB = bevelB * clamp(0.5 + 0.5 * (nxy.y) * -1.0, 0.0, 1.0); // lower side face darker
+      float grad = 0.08 + 0.92 * diff;                                     // dark-to-bright across the bead
+      vec3 base = mix(vec3(0.30, 0.02, 0.05), vec3(0.95, 0.62, 0.68), dCore);
+      vec3 metalB = base * grad * (0.55 + 0.75 * nz);
+      metalB *= 1.0 - 0.70 * thickB;
+      metalB += vec3(1.00, 0.55, 0.58) * bevelB * (0.35 + 0.65 * diff) * 0.9;
+      metalB += vec3(1.00, 0.98, 0.99) * specB * 2.6;
+      float amp = (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
+      col += metalB * bead * 1.75 * amp;
+      col += mix(vec3(1.00, 0.22, 0.30), vec3(1.00, 0.94, 0.96), dCore) * dGlow * (1.0 - bead) * 0.95 * amp;
       gapMask *= 1.0 - 0.6 * dCore;
     } else if (phase < 1.5) {
       // Beat 2: thin red concentric ring with radial tick marks
@@ -1565,8 +1584,25 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float tickAng = smoothstep(0.16, 0.04, abs(fract(aM * 4.0) - 0.5));
       float tickRad = smoothstep(0.16, 0.03, dRing);
       float ticks = tickAng * tickRad;
-      col += neonRed * (ringCore * 1.45 + ticks * 0.95) * (0.90 + 0.45 * kick);
-      col += hotPink * ringCore * 0.40;
+      // Pass 10b: metallic ticked ring - bevelled band edges, specular line, dark side face, gradient across the band
+      float sgnT = (wf - 0.5) < 0.0 ? -1.0 : 1.0;
+      float band = 1.0 - smoothstep(0.030, 0.060, dRing);
+      float uT = clamp((wf - 0.5) / 0.060, -1.0, 1.0);          // -1..1 across the band
+      float bevT = smoothstep(0.028, 0.052, dRing) * band;       // bevel at band edges
+      float sideT = bevT * step(sgnT, 0.0);                      // far edge = dark thickness
+      float litT = bevT * step(0.0, sgnT);                       // near edge = bright lip
+      float specT = pow(max(0.0, 1.0 - abs(uT + 0.25) * 2.2), 8.0) * band;
+      float gradT = 0.10 + 0.90 * clamp(0.5 + 0.5 * uT, 0.0, 1.0);
+      float tickBev = smoothstep(0.10, 0.16, abs(fract(aM * 4.0) - 0.5)) * ticks; // tick side edges
+      vec3 metalT = neonRed * gradT * (0.75 + 0.6 * ringCore);
+      metalT *= 1.0 - 0.90 * sideT;
+      metalT += vec3(1.00, 0.78, 0.76) * (specT * 2.0 + litT * 1.4);
+      metalT += hotPink * ringCore * 0.25;
+      float tickShade = 0.45 + 0.55 * clamp(0.5 + (wf - 0.5) * 8.0, 0.0, 1.0);
+      vec3 tickM = neonRed * ticks * tickShade * 1.05;
+      tickM *= 1.0 - 0.55 * tickBev;
+      tickM += vec3(1.00, 0.75, 0.72) * ticks * (1.0 - tickBev) * 0.0;
+      col += (metalT * band * 1.35 + tickM) * (0.90 + 0.45 * kick);
     } else {
       // Beat 3: thick segmented red arc blocks sweeping outward to the edges
       float arcRad = 1.0 - smoothstep(0.13, 0.19, dRing);
@@ -1586,11 +1622,14 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float spec = pow(max(0.0, 1.0 - abs(faceU - 0.42) * 2.6), 6.0);
       float streak = pow(max(0.0, 1.0 - abs(eAng - 0.36) * 5.0), 3.0);
       float rimLit = bevel * (0.55 + 0.45 * step(0.0, sgnR)) + sideOuter * 0.6;
-      float depthA = exp(-0.30 * max(lzE - 0.25, 0.0));     // darker red-to-black with depth
+      float depthA = exp(-0.16 * max(lzE - 0.25, 0.0));     // darker red-to-black with depth (kept readable on inner ring)
       vec3 metalBase = mix(vec3(0.42, 0.015, 0.025), vec3(1.00, 0.10, 0.10), 0.35 + 0.65 * depthA);
       vec3 metal = metalBase * (0.55 + 0.45 * (1.0 - faceU * 0.5));
-      metal *= 1.0 - 0.78 * sideInner - 0.60 * bevA;        // shaded side faces
-      metal += vec3(1.00, 0.62, 0.58) * spec * (0.55 + 0.45 * streak) * depthA;
+      metal *= 1.0 - 0.88 * sideInner - 0.70 * bevA;        // shaded side faces
+      float gradA = 0.10 + 0.90 * clamp(sgnR * (faceU - 0.15) * 1.2 + 0.45, 0.0, 1.0); // dark-to-bright across the face
+      metal *= gradA;
+      float innerBoost = smoothstep(0.9, 1.8, lzE);          // inner ring: stronger local contrast
+      metal += vec3(1.00, 0.62, 0.58) * spec * (0.75 + 0.45 * streak + 1.6 * innerBoost) * depthA;
       metal += mix(vec3(1.00, 0.30, 0.30), vec3(1.00, 0.86, 0.84), 0.45) * rimLit * 1.15 * (0.4 + 0.6 * depthA);
       metal = mix(metal, metal * vec3(0.55, 0.30, 0.32), 1.0 - depthA);
       col += metal * arcMask * (0.95 + 0.50 * kick) * mix(1.05, 0.92, swap);
@@ -1629,7 +1668,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     float pFrame = smoothstep(0.06, 0.0, abs(abs(uAng) - 0.76)) + smoothstep(0.07, 0.0, abs(fract(zB * 3.1) - 0.5));
     // Pass 10: depth cues. lzE grows toward the centre (far); near = outer edges.
     float farB = smoothstep(0.10, 2.30, lzE);
-    float fogB = exp(-0.55 * max(lzE - 0.15, 0.0));
+    float fogB = exp(-0.30 * max(lzE - 0.15, 0.0));
     float nearB = 1.0 - farB;
     col += (vec3(0.032, 0.022, 0.055) + vec3(0.14, 0.08, 0.24) * pFrame * 0.55) * mix(1.0, 0.30, farB);
     // soft magenta volumetric haze between the discs and the walls, stronger mid-depth, gone at the core
@@ -1668,7 +1707,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float coneShade = 1.0 - 0.45 * smoothstep(0.20, 0.60, rDisc) * clamp(-lit, 0.0, 1.0);
       vec3 disc = (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill * coneShade) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * relief;
       disc += mix(purpCol, vec3(1.0, 0.75, 1.0), 0.5) * rimLip * rimSide * 0.9;
-      float distFade = fogB * mix(1.0, 0.55, farB);
+      float distFade = fogB * mix(1.0, 0.72, farB);
       col += disc * discPulse * distFade;
       gapMask *= 1.0 - 0.80 * (1.0 - smoothstep(0.50, 0.68, rDisc));
     }
@@ -1681,7 +1720,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     float ledHalo = exp(-ledBox * ledBox * 3.2) * (1.0 - smoothstep(0.85, 1.25, ledBox));
     float ledPulse = (0.85 + 0.50 * snare + 0.25 * kick) * mix(0.88, 1.25, swap);
     vec3 cyanLED = vec3(0.05, 0.84, 1.00);
-    float ledDist = fogB * mix(1.0, 0.45, farB);
+    float ledDist = fogB * mix(1.0, 0.62, farB);
     float ledShrink = mix(1.0, 1.35, farB);
     ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox * ledShrink);
     col += (cyanLED * ledHalo * 0.95 + mix(cyanLED, vec3(0.92, 0.98, 1.00), 0.72) * ledCore * 1.20) * ledPulse * ledDist;
@@ -1691,7 +1730,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     // Sharp purple-violet pinpoint rim just outside the black centre (hole stays dark!)
     float pinR_B = 0.036 * shortSide;
     float rimB = exp(-pow((rp - pinR_B * 1.40) / (0.012 * shortSide), 2.0));
-    col += vec3(0.75, 0.35, 1.00) * rimB * (0.75 + 0.45 * kick);
+    col += vec3(0.75, 0.35, 1.00) * rimB * (0.34 + 0.20 * kick);   // pass 10b: subtler purple pinpoint ring
     dotTint = vec3(0.78, 0.55, 1.00);
 
   } else {
