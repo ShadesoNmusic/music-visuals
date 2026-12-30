@@ -2341,6 +2341,8 @@ float v17Noise(vec2 p) {
   float d = v17Hash(i + vec2(1.0, 1.0));
   return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
+vec3 gVortexHue18b = vec3(0.0);
+float gVortexKick18b = 0.0;
 vec3 renderVortex17(vec2 tubeP) {
   float r = length(tubeP);
   float lr = log(max(r, 1e-3));
@@ -2376,12 +2378,12 @@ vec3 renderVortex17(vec2 tubeP) {
   nebCol = mix(nebCol, purp, smoothstep(0.90, 1.00, hue) * 0.35);
 
   vec3 col = vec3(0.012, 0.008, 0.022);
-  float bright = 1.05 + 0.80 * kick + 0.28 * bass;
+  float bright = 1.05 + 0.25 * kick + 0.28 * bass;
   col += nebCol * (0.055 + 0.06 * dens);
   col += nebCol * dens * bright * (0.55 + 0.55 * smoothstep(0.04, 0.35, r));
   // faint swirl filaments
   float fil = pow(arms, 6.0) * dens;
-  col += mix(nebCol, vec3(1.0), 0.25) * fil * 0.35 * bright;
+  col += mix(nebCol, vec3(1.0), 0.25 * (1.0 - kick)) * fil * 0.35 * bright;
 
   // sparse star field, twinkle on highs
   vec2 suv = gl_FragCoord.xy / res.y;
@@ -2396,6 +2398,21 @@ vec3 renderVortex17(vec2 tubeP) {
   tw = mix(0.55, tw, 0.35 + 0.65 * highs);
   vec3 starCol = mix(vec3(0.85, 0.90, 1.0), nebCol, 0.25);
   col += starCol * star * tw * (0.7 + 1.5 * highs);
+
+  // pass 18b: offset the global kick flash and limit the bright fog to the denser arms.
+  // Off-kick (kick = 0) keeps the pass 18 floor.
+  float vHi = max(col.r, max(col.g, col.b));
+  float vHue = 0.55 + neb * 2.2 + cos(ph) * 0.22 + mids * 0.30;
+  vec3 vW = max(cos(TAU * (vec3(vHue) - vec3(0.0, 0.333333, 0.666667))), 0.0);
+  vW = vW * vW; vW = vW * vW;
+  vec3 vNeb = (vec3(1.00, 0.46, 0.10) * vW.x + vec3(0.62, 0.18, 1.00) * vW.y
+             + vec3(0.08, 0.88, 0.80) * vW.z) / max(vW.x + vW.y + vW.z, 1e-4);
+  float litArm = smoothstep(0.22, 0.68, dens);
+  float vLevel = vHi * mix(0.30, 1.0, litArm);
+  vLevel = 0.78 * (1.0 - exp(-vLevel / 0.78)) * 0.95;
+  col = mix(col, vNeb * vLevel, kick);
+  gVortexHue18b = vNeb;
+  gVortexKick18b = kick;
 
   float centre = smoothstep(0.018, 0.080, r);
   col *= centre;
@@ -2766,6 +2783,20 @@ vec3 burningSky(){
   }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
+  // pass 18b: vortex kicks scale saturated colour; preserve hue after the filmic shoulder
+  if (gVortexKick18b > 0.0) {
+    float vOuter = (outChrome && uBsN.x > 26.5) ? 1.0 : 0.0;
+    float vMask = vOuter;
+    if (uBsP0.x > 0.5) {
+      float vInner = (inChrome && uBsN.y > 26.5) ? 1.0 : 0.0;
+      float vR = uBsP0.x > 1.5
+        ? 0.76 * 0.022 * pow(1.42 / 0.022, clamp((uBsM.z - 0.12) / 0.88, 0.0, 1.0))
+        : uBsP0.y;
+      vMask = mix(vInner, vOuter, smoothstep(vR - 0.004, vR + 0.004, length(tubeP)));
+    }
+    float vMax = max(col.r, max(col.g, col.b));
+    col = mix(col, gVortexHue18b * min(vMax * 1.75, 0.96), vMask * gVortexKick18b);
+  }
   col += (bayer4(gl_FragCoord.xy) - .5)/255.;
   return clamp(col, 0., 1.);
 }
