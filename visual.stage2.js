@@ -32,6 +32,7 @@ uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) 
 uniform vec4 uBsM;
 uniform vec4 uYt0P0, uYt0P1, uYt0C0, uYt0C1, uYt0C2;
 uniform vec4 uYt1P0, uYt1P1, uYt1C0, uYt1C1, uYt1C2;     /* stage 3a: (chrome, nextChrome, gateU, chromeTravel) */
+uniform vec4 uLight13;   /* pass 13b: fast lighting envelopes (kick 75 ms, snare 50 ms, hat 50 ms), enabled */
 uniform vec4 uBsN;     /* stage 3a pass 7: (chromeVar, nextChromeVar, lookStyle, nextStyle) */
 float gTravel = 0.;
 float gChromeTravel = 0.;   // pass 5: chrome-only travel, floored at the reference speed
@@ -2298,9 +2299,10 @@ vec3 burningSky(){
 
   // ---- pass 13: music-reactive lights/colours (uniforms only; envelopes come from the precomputed analysis) ----
   {
-    float rK = clamp(uBsB.x, 0.0, 1.0);          // kick envelope: instant attack, 220 ms decay
-    float rS = clamp(uBsB.y, 0.0, 1.0);          // snare/clap envelope
-    float rH = clamp(uBsB.z, 0.0, 1.0);          // hat envelope
+    vec3 rHits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
+    float rK = clamp(rHits.x, 0.0, 1.0);         // kick light: instant attack, 75 ms decay
+    float rS = clamp(rHits.y, 0.0, 1.0);         // snare/clap light: 50 ms decay
+    float rH = clamp(rHits.z, 0.0, 1.0);         // hat light: 50 ms decay
     float rSub = clamp(uBsA.x, 0.0, 1.0);        // sub/bass band
     float rMid = clamp(uBsA.z, 0.0, 1.0);        // mids (vocals)
     float rE = clamp(uBsC.y, 0.0, 1.0);          // section energy
@@ -2315,9 +2317,22 @@ vec3 burningSky(){
     // sub/bass: glow + saturation breathe
     float rBass = rSub - 0.40;
     rGain *= 1.0 + 0.16 * rBass;
-    // kick: emitters flash (amplitude capped; weighted to bright emitters, so no full-screen strobe)
-    rGain *= 1.0 + 1.60 * rK * (0.25 + 0.75 * rEmit);
-    col *= mix(1.0, rGain, rHole * rLit);
+    // pass 13b: which part of the frame is a chrome look (variants 0-4); chrome gets a stronger kick pulse
+    float rChrome = (uBsM.x > 0.5 && uBsN.x < 4.5) ? 1.0 : 0.0;
+    if (uBsP0.x > 0.5) {
+      float rInnerChrome = (uBsM.y > 0.5 && uBsN.y < 4.5) ? 1.0 : 0.0;
+      float rInnerR = uBsP0.x > 1.5
+        ? 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uBsM.z - 0.12) / 0.88, 0.0, 1.0), 1.55))
+        : uBsP0.y;
+      rChrome = mix(rChrome, rInnerChrome, 1.0 - smoothstep(rInnerR - 0.004, rInnerR + 0.004, length(tubeP)));
+    }
+    float rChromeEmit = smoothstep(0.04, 0.30, max(rL, 0.65 * rMx));
+    float rPeak = mix(1.0 + 1.60 * (0.25 + 0.75 * rEmit), 3.0 + 2.0 * rChromeEmit, rChrome);
+    // darker between beats, with a small floor; instant return on the kick
+    float rBase = 0.45;
+    rGain *= mix(rBase, rPeak, rK);
+    float rMask = smoothstep(0.004, 0.025, rMx);
+    col *= mix(1.0, rGain, rHole * rMask);
     float rSatK = clamp(1.0 + 0.30 * rBass + 0.20 * rK * rEmit, 0.75, 1.35);
     col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, mix(1.0, rSatK, rHole));
     // secondary colour = saturated mid-bright pixels
@@ -2338,7 +2353,11 @@ vec3 burningSky(){
     col = max(col, 0.0);
     // keep white clip <= 1%: soft rolloff of reactive highlights above 0.80
     float rHi = max(col.r, max(col.g, col.b));
-    if (rHi > 0.80) col *= (0.80 + 0.18 * (1.0 - exp(-(rHi - 0.80) / 0.18))) / rHi;
+    float rLo = min(col.r, min(col.g, col.b));
+    // saturated highlights may go higher; near-white highlights keep the earlier rolloff
+    float rKnee = mix(1.60, 0.80, smoothstep(0.35, 0.75, rLo / max(rHi, 1e-4)));
+    float rSpan = mix(0.60, 0.18, smoothstep(0.35, 0.75, rLo / max(rHi, 1e-4)));
+    if (rHi > rKnee) col *= (rKnee + rSpan * (1.0 - exp(-(rHi - rKnee) / rSpan))) / rHi;
   }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
@@ -2530,7 +2549,16 @@ function buildMusicSpeed(fn, plan) {
     const sm = Float64Array.from(raw);
     for (let i = 1; i < N; i++) sm[i] = sm[i - 1] + (sm[i] - sm[i - 1]) * a;
     for (let i = N - 2; i >= 0; i--) sm[i] = sm[i + 1] + (sm[i] - sm[i + 1]) * a;
-    const mult = new Float64Array(N); for (let i = 0; i < N; i++) mult[i] = Math.max(1, sm[i]);
+    // pass 13b: soft knee above 2.3x into a 3.0x ceiling; lower speeds unchanged
+    const mult = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      let m = Math.max(1, sm[i]);
+      if (m > 2.3) {
+        const d = m - 2.3;
+        m = 2.3 + 0.7 * (1 - Math.exp(-d / 0.7));
+      }
+      mult[i] = Math.min(3.0, m);
+    }
     const travel = new Float64Array(N), chrome = new Float64Array(N);
     travel[0] = travel0[0]; chrome[0] = chrome0[0];
     for (let i = 1; i < N; i++) {
@@ -2542,6 +2570,31 @@ function buildMusicSpeed(fn, plan) {
     if (typeof window !== 'undefined') window.__musicSpeed = { t: Array.from({ length: N }, (_, i) => i / AFPS), mult: Array.from(mult), drops, base: Array.from(base) };
     return out;
   } catch (e) { console.warn('music speed failed', e); return null; }
+}
+
+// pass 13b: fast, deterministic lighting-only envelopes from the precomputed onsets; motion envelopes unchanged
+const lightEnvCache = new WeakMap();
+function lightEnvelopes(data) {
+  if (lightEnvCache.has(data)) return lightEnvCache.get(data);
+  const F = data.frames, fps = data.fps || 30, N = F.kick.length;
+  const make = (times, src, decay) => {
+    const out = new Float64Array(N), len = Math.ceil(decay * fps * 7) + 1;
+    for (const tm of (times || [])) {
+      const i = Math.round(tm * fps); if (i < 0 || i >= N) continue;
+      let strength = Number(src[i]) || 0;
+      // the onset list is rounded to 1 ms; allow a neighbouring frame if rounding moved it
+      if (strength < 0.05) strength = Math.max(strength, Number(src[Math.min(N - 1, i + 1)]) || 0, Number(src[Math.max(0, i - 1)]) || 0);
+      for (let d = 0; d < len && i + d < N; d++) {
+        const v = strength * Math.exp(-d / (decay * fps));
+        if (v > out[i + d]) out[i + d] = v;
+      }
+    }
+    for (let i = 0; i < N; i++) out[i] = Math.min(1, out[i]);
+    return out;
+  };
+  const env = { fps, N, kick: make(data.kicks, F.kick, 0.075), snare: make(data.snares, F.snare, 0.050), hat: make(data.hats, F.hat, 0.050) };
+  lightEnvCache.set(data, env);
+  return env;
 }
 
 function wrapVisualDriver(fn) {
@@ -2889,7 +2942,7 @@ export function start(canvas){
   const loc=gl.getAttribLocation(pr,'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc,2,gl.FLOAT,false,0,0);
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
-  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsN','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsN','uBsOn','uLight13']) BU[k]=gl.getUniformLocation(pr,k);
   const YU = [0, 1].map(s => ['P0','P1','C0','C1','C2'].map(n => gl.getUniformLocation(pr, 'uYt' + s + n)));
   const YPalDefs = {"A":[[[0.045,0.012,0.016],0],[[1.0,0.05,0.08],0],[[1.0,0.62,0.7],0],[[0.3,0.02,0.05],0],[[0.95,0.62,0.68],0],[[1.0,0.55,0.58],0],[[1.0,0.98,0.99],0],[[1.0,0.22,0.3],0],[[1.0,0.94,0.96],0],[[1.0,0.78,0.76],1],[[1.0,0.75,0.72],1],[[0.42,0.015,0.025],1],[[1.0,0.1,0.1],1],[[1.0,0.62,0.58],1],[[1.0,0.3,0.3],1],[[1.0,0.86,0.84],1],[[0.55,0.3,0.32],1],[[1.0,0.93,0.95],0],[[1.0,0.14,0.18],0],[[1.0,0.45,0.5],0]],"B":[[[0.032,0.022,0.055],0],[[0.14,0.08,0.24],0],[[0.62,0.1,0.7],0],[[0.7,0.08,0.72],0],[[0.98,0.1,0.92],0],[[0.56,0.12,1.0],0],[[1.0,0.85,1.0],0],[[1.0,0.75,1.0],0],[[0.05,0.84,1.0],1],[[0.92,0.98,1.0],1],[[0.75,0.35,1.0],0],[[0.78,0.55,1.0],0]],"C":[[[0.032,0.022,0.008],0],[[1.0,0.74,0.16],0],[[1.0,0.46,0.06],0],[[1.0,0.94,0.76],0],[[1.0,0.86,0.48],0],[[1.0,0.74,0.16],1]]};
   const YPalLoc = [gl.getUniformLocation(pr, 'uYtPal0[0]'), gl.getUniformLocation(pr, 'uYtPal1[0]')];
@@ -2943,6 +2996,13 @@ export function start(canvas){
     if (bs){
       gl.uniform4f(BU.uBsA, bs.sub||0, bs.lowMid||0, bs.mid||0, bs.high||0);
       gl.uniform4f(BU.uBsB, bs.kick||0, bs.snare||0, bs.hat||0, bs.barPos||0);
+      {
+        const ld = window.__stage1 && window.__stage1.data;
+        if (ld && ld.frames && ld.frames.kick && ld.kicks) {
+          const le = lightEnvelopes(ld), li = Math.max(0, Math.min(le.N - 1, Math.round(tq * le.fps)));
+          gl.uniform4f(BU.uLight13, le.kick[li], le.snare[li], le.hat[li], 1);
+        } else gl.uniform4f(BU.uLight13, 0, 0, 0, 0);
+      }
       gl.uniform4f(BU.uBsC, bs.barPhase||0, bs.sectionEnergy||0, bs.rot||0, bs.tension||0);
       gl.uniform4f(BU.uBsD, bs.wIntro||0, bs.wVerse||0, bs.wBuild||0, bs.wDrop||0);
       gl.uniform4f(BU.uBsE, bs.wBreak||0, bs.wOutro||0, bs.downbeat||0, bs.outroFade||0);
