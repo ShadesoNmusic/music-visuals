@@ -2003,9 +2003,91 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
   return col * dim * pin * dimScale;
 }
 
+
+// ---- pass 14: analytic log-polar helix families (23 neon helix, 24 chrome helix) ----
+float h14Hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
+  float r = length(tubeP);
+  float lr = log(max(r, 1e-3));
+  float ang = atan(tubeP.y, tubeP.x);
+  float travel = gChromeTravel;
+  // twist phase follows the integrated musical speed (continuous, deterministic)
+  float ph = ang + 2.35 * lr - 0.62 * travel;
+  float arms = chromeHelix > 0.5 ? 4.0 : 3.0;
+  float u = ph * arms / TAU;
+  float id = floor(u + 0.5);
+  float d = (u - id) * (TAU / arms);          // angular distance to nearest arm, in radians
+  float px = 1.0 / res.y;
+  float aa = max(px / max(r, 0.02), 0.002);    // angular pixel size
+
+  vec3 hits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
+  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);   // sub band + fast kick light (75 ms decay)
+  float mids = clamp(uBsA.z, 0.0, 1.0);
+  float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
+
+  float width = (chromeHelix > 0.5 ? 0.34 : 0.20) * (1.0 + 0.55 * bass);
+  float rib = 1.0 - smoothstep(width - aa * 1.5, width + aa * 1.5, abs(d));
+  float core = 1.0 - smoothstep(0.0, width * 0.45, abs(d));
+  float glow = exp(-abs(d) / (width * 2.2));
+
+  // dark centre stays sharp
+  float centre = smoothstep(0.035, 0.11, r);
+  float outer = smoothstep(0.10, 0.55, r);
+
+  vec3 col;
+  if (chromeHelix < 0.5) {
+    // NEON HELIX: blue, pink, gold ribbons
+    float k = mod(id, 3.0);
+    vec3 c = k < 0.5 ? vec3(0.10, 0.55, 1.00) : (k < 1.5 ? vec3(1.00, 0.16, 0.62) : vec3(1.00, 0.70, 0.16));
+    // mids shift hue slightly
+    { const vec3 kk = vec3(0.5773503); float a = (mids - 0.5) * 0.7; float cs = cos(a), sn = sin(a);
+      c = max(c * cs + cross(kk, c) * sn + kk * dot(kk, c) * (1.0 - cs), 0.0); }
+    float bright = 0.75 + 0.85 * bass;
+    col = c * (glow * 0.55 + rib * 0.85) * bright;
+    col += mix(c, vec3(1.0), 0.55) * core * rib * 0.9 * bright;
+    // sparkle dust along ribbons
+    vec2 cell = floor(vec2(u * 26.0, lr * 34.0 - travel * 2.0));
+    float sp = h14Hash(cell);
+    float tw = 0.5 + 0.5 * sin(t * 9.0 + sp * 40.0);
+    float dust = step(0.80, sp) * tw * exp(-abs(d) / (width * 3.0));
+    col += vec3(1.0, 0.92, 0.80) * dust * (0.35 + 1.3 * highs);
+    // spectrum-bar spikes on outer ribbons
+    float along = lr * 9.0 - travel * 1.2;
+    float bar = abs(fract(along) - 0.5) * 2.0;
+    float bh = h14Hash(vec2(floor(along), id + 17.0));
+    float spikeLen = (0.10 + 0.42 * highs) * (0.45 + 0.55 * bh);
+    float side = abs(d) - width;
+    float spike = step(0.0, side) * (1.0 - smoothstep(spikeLen - 0.02, spikeLen, side)) * (1.0 - smoothstep(0.18, 0.42, bar));
+    col += c * spike * outer * (0.7 + 1.1 * highs);
+    col *= centre;
+    col += vec3(0.25, 0.10, 0.35) * 0.05 * (1.0 - centre);
+  } else {
+    // CHROME HELIX: glossy liquid-chrome streaks
+    float streak = 0.5 + 0.5 * sin(lr * 7.0 - travel * 1.6 + id * 1.7);
+    float streak2 = 0.5 + 0.5 * sin(lr * 17.0 - travel * 3.1 + d * 9.0);
+    float prof = clamp(d / max(width, 1e-3), -1.0, 1.0);
+    // mids sweep the highlight across the ribbon profile
+    float hlPos = (mids - 0.5) * 1.2;
+    float spec = exp(-pow((prof - hlPos) * 2.6, 2.0));
+    float spec2 = exp(-pow((prof + hlPos * 0.6 + 0.55) * 4.0, 2.0));
+    float metal = rib * (0.10 + 0.55 * streak * streak + 0.25 * streak2);
+    float v = metal + rib * (1.25 * spec + 0.55 * spec2) * (0.7 + 0.6 * bass);
+    v += glow * 0.10;
+    v *= 0.85 + 0.6 * bass;
+    // fine sparkle glints
+    vec2 cell = floor(vec2(u * 30.0, lr * 40.0 - travel * 2.0));
+    float sp = h14Hash(cell);
+    v += step(0.90, sp) * rib * (0.3 + 0.9 * highs);
+    v *= centre;
+    col = vec3(v) * vec3(0.97, 0.985, 1.0);
+  }
+  return col;
+}
+
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
+  if (varF > 22.5) return renderHelix14(tubeP, varF > 23.5 ? 1.0 : 0.0);   // pass 14 helix families
   if (varF > 4.5) {
     if (slot == 0) {
       return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale,
@@ -2774,6 +2856,28 @@ function wrapVisualDriver(fn) {
       for (let i = 0; i < scenes.length; i++) if (t >= scenes[i].start - 1e-6 && t < scenes[i].end - 1e-6) return i;
       return scenes.length - 1;
     };
+
+    // pass 14: guarantee both helix families appear at least once
+    {
+      const helixLooks = [
+        { look: 'chrome:helix-neon',   chrome: 1, chromeVar: 23 },
+        { look: 'chrome:helix-chrome', chrome: 1, chromeVar: 24 },
+      ];
+      const okAt = (i, look) => {
+        for (let j = Math.max(0, i - 2); j <= Math.min(scenes.length - 1, i + 2); j++) if (j !== i && scenes[j].look === look) return false;
+        return true;
+      };
+      for (const h of helixLooks) {
+        if (scenes.some(s => s.look === h.look)) continue;
+        let placed = false;
+        for (let i = 1; i < scenes.length - 1 && !placed; i++) {
+          if (scenes[i].look.startsWith('chrome:helix-')) continue;
+          if (!okAt(i, h.look)) continue;
+          scenes[i].look = h.look; scenes[i].chrome = 1; scenes[i].chromeVar = h.chromeVar;
+          placed = true;
+        }
+      }
+    }
 
     // Build portals for EVERY scene boundary (sync existing section portals + add internal cut portals)
     const srcPortals = (st.scene && st.scene.portals) ? st.scene.portals : [];
