@@ -2327,12 +2327,14 @@ vec3 burningSky(){
       rChrome = mix(rChrome, rInnerChrome, 1.0 - smoothstep(rInnerR - 0.004, rInnerR + 0.004, length(tubeP)));
     }
     float rChromeEmit = smoothstep(0.04, 0.30, max(rL, 0.65 * rMx));
-    float rPeak = mix(1.0 + 1.60 * (0.25 + 0.75 * rEmit), 3.0 + 2.0 * rChromeEmit, rChrome);
+    float rPeak = mix(1.0 + 1.60 * (0.25 + 0.75 * rEmit), 2.2 + 1.3 * rChromeEmit, rChrome);
     // darker between beats, with a small floor; instant return on the kick
     float rBase = 0.45;
     rGain *= mix(rBase, rPeak, rK);
     float rMask = smoothstep(0.004, 0.025, rMx);
-    col *= mix(1.0, rGain, rHole * rMask);
+    // wider protection around the central hole when the lights flash
+    float rFlashHole = smoothstep(0.08, 0.22, length(tubeP));
+    col *= mix(1.0, rGain, (rGain > 1.0 ? min(rHole, rFlashHole) : rHole) * rMask);
     float rSatK = clamp(1.0 + 0.30 * rBass + 0.20 * rK * rEmit, 0.75, 1.35);
     col = mix(vec3(dot(col, vec3(0.2126, 0.7152, 0.0722))), col, mix(1.0, rSatK, rHole));
     // secondary colour = saturated mid-bright pixels
