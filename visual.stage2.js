@@ -2013,7 +2013,7 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
   float travel = gChromeTravel;
   // twist phase follows the integrated musical speed (continuous, deterministic)
   float ph = ang + 2.35 * lr - 0.62 * travel;
-  float arms = chromeHelix > 0.5 ? 4.0 : 3.0;
+  float arms = chromeHelix > 0.5 ? 5.0 : 6.0;
   float u = ph * arms / TAU;
   float id = floor(u + 0.5);
   float d = (u - id) * (TAU / arms);          // angular distance to nearest arm, in radians
@@ -2025,7 +2025,7 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
   float mids = clamp(uBsA.z, 0.0, 1.0);
   float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
 
-  float width = (chromeHelix > 0.5 ? 0.34 : 0.20) * (1.0 + 0.55 * bass);
+  float width = (chromeHelix > 0.5 ? 0.26 : 0.085) * (1.0 + 0.55 * bass);
   float rib = 1.0 - smoothstep(width - aa * 1.5, width + aa * 1.5, abs(d));
   float core = 1.0 - smoothstep(0.0, width * 0.45, abs(d));
   float glow = exp(-abs(d) / (width * 2.2));
@@ -2049,16 +2049,16 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
     vec2 cell = floor(vec2(u * 26.0, lr * 34.0 - travel * 2.0));
     float sp = h14Hash(cell);
     float tw = 0.5 + 0.5 * sin(t * 9.0 + sp * 40.0);
-    float dust = step(0.80, sp) * tw * exp(-abs(d) / (width * 3.0));
+    float dust = step(0.72, sp) * tw * exp(-abs(d) / (width * 5.0));
     col += vec3(1.0, 0.92, 0.80) * dust * (0.35 + 1.3 * highs);
     // spectrum-bar spikes on outer ribbons
     float along = lr * 9.0 - travel * 1.2;
     float bar = abs(fract(along) - 0.5) * 2.0;
     float bh = h14Hash(vec2(floor(along), id + 17.0));
-    float spikeLen = (0.10 + 0.42 * highs) * (0.45 + 0.55 * bh);
+    float spikeLen = (0.16 + 0.55 * highs) * (0.45 + 0.55 * bh);
     float side = abs(d) - width;
-    float spike = step(0.0, side) * (1.0 - smoothstep(spikeLen - 0.02, spikeLen, side)) * (1.0 - smoothstep(0.18, 0.42, bar));
-    col += c * spike * outer * (0.7 + 1.1 * highs);
+    float spike = step(0.0, side) * (1.0 - smoothstep(spikeLen * 0.6, spikeLen, side)) * (1.0 - smoothstep(0.22, 0.5, bar));
+    col += mix(c, vec3(1.0), 0.25) * spike * outer * (1.1 + 1.4 * highs);
     col *= centre;
     col += vec3(0.25, 0.10, 0.35) * 0.05 * (1.0 - centre);
   } else {
@@ -2070,7 +2070,8 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
     float hlPos = (mids - 0.5) * 1.2;
     float spec = exp(-pow((prof - hlPos) * 2.6, 2.0));
     float spec2 = exp(-pow((prof + hlPos * 0.6 + 0.55) * 4.0, 2.0));
-    float metal = rib * (0.10 + 0.55 * streak * streak + 0.25 * streak2);
+    float brush = 0.5 + 0.5 * sin(d * 70.0 + lr * 3.0);
+    float metal = rib * (0.06 + 0.42 * streak * streak + 0.18 * streak2 + 0.16 * brush);
     float v = metal + rib * (1.25 * spec + 0.55 * spec2) * (0.7 + 0.6 * bass);
     v += glow * 0.10;
     v *= 0.85 + 0.6 * bass;
