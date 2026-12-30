@@ -2191,14 +2191,126 @@ vec3 renderWire15(vec2 tubeP) {
     col += mix(c, vec3(1.0), 0.55) * (node * 0.9 + nodeCore * 1.3) * nodeFlash * vis;
   }
 
-  // sparse glitch specks, driven by highs
-  vec2 gc = floor(gl_FragCoord.xy / vec2(3.0, 2.0));
-  float gh = h14Hash(gc + floor(t * 18.0));
-  float speck = step(0.992 - 0.010 * highs, gh) * step(0.15, highs);
-  vec3 sc = w15Col(floor(gh * 40.0));
-  col += sc * speck * (0.8 + 1.4 * highs);
+  // pass 16: visible glitch specks on highs. The old sin-hash never crossed 0.99 here,
+  // so use an integer hash. Short 2-6 px coloured flecks, about 10-40 per frame when highs are strong.
+  vec2 cellPx = vec2(78.0, 96.0);
+  vec2 gid = floor(gl_FragCoord.xy / cellPx);
+  float tick = floor(t * 14.0);
+  uint hs = uint(gid.x) * 1973u + uint(gid.y) * 9277u + uint(tick) * 26699u + 17u;
+  hs ^= hs >> 13; hs *= 1274126177u; hs ^= hs >> 16;
+  float gh = float(hs & 1023u) / 1023.0;
+  uint hs2 = hs * 747796405u + 2891336453u;
+  hs2 ^= hs2 >> 15;
+  float gh2 = float(hs2 & 1023u) / 1023.0;
+  uint hs3 = hs2 * 747796405u + 2891336453u;
+  hs3 ^= hs3 >> 16;
+  float gh3 = float(hs3 & 1023u) / 1023.0;
+  float keep = 0.18 + 0.16 * highs;                 // ~22-34 of ~126 cells when highs are strong
+  float on = step(1.0 - keep, gh) * smoothstep(0.12, 0.38, highs);
+  float horiz = step(0.45, gh2);
+  float lenPx = 2.0 + 4.0 * gh3;                    // 2-6 px
+  float thick = 1.6 + 1.2 * gh2;
+  vec2 local = gl_FragCoord.xy - gid * cellPx;
+  vec2 origin = vec2(8.0 + gh2 * (cellPx.x - 22.0), 8.0 + gh3 * (cellPx.y - 22.0));
+  vec2 dlt = local - origin;
+  vec2 halfs = mix(vec2(thick, lenPx) * 0.5, vec2(lenPx, thick) * 0.5, horiz);
+  float fleck = on * (1.0 - smoothstep(0.65, 1.15, max(abs(dlt.x) / max(halfs.x, 0.5), abs(dlt.y) / max(halfs.y, 0.5))));
+  vec3 sc = w15Col(floor(gh2 * 4.0));
+  col += mix(sc, vec3(1.0), 0.25) * fleck * (1.15 + 0.9 * highs);
 
   float centre = smoothstep(0.018, 0.075, length(tubeP));
+  col *= centre;
+  return col;
+}
+
+
+// ---- pass 16: liquid glass swirl (26) ----
+float g16Hash(vec2 c) {
+  uint h = uint(int(c.x) + 4096) * 374761393u + uint(int(c.y) + 4096) * 668265263u;
+  h = (h ^ (h >> 13)) * 1274126177u;
+  h ^= h >> 16;
+  return float(h & 1023u) / 1023.0;
+}
+vec3 renderGlass16(vec2 tubeP) {
+  float r = length(tubeP);
+  float lr = log(max(r, 1e-3));
+  float ang = atan(tubeP.y, tubeP.x);
+  float travel = gChromeTravel * (2.45 / 5.2);
+  vec3 hits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
+  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);
+  float kick = clamp(hits.x, 0.0, 1.0);          // 75 ms decay
+  float mids = clamp(uBsA.z, 0.0, 1.0);
+  float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
+
+  float swell = 1.0 + 0.42 * kick + 0.16 * bass;
+  // log-polar swirl, twist carried by the existing travel curve
+  float ph = ang + 2.35 * lr - 1.15 * travel;
+  const float ARMS = 4.0;
+  float x = ph * ARMS / TAU;
+  float id = floor(x);
+  float f = fract(x);
+  float d = (f - 0.5) * 2.0;                     // -1..1 across the band cell
+
+  // cheap fake refraction: offset the band lookup by a pseudo-normal
+  float q0 = clamp(d / max(0.62 * swell, 0.2), -1.0, 1.0);
+  float nz0 = sqrt(max(1.0 - q0 * q0, 0.0));
+  float dR = d + 0.34 * q0 * nz0;
+  float halfW = 0.40 * swell;
+  float q = dR / max(halfW, 0.15);
+  float aq = abs(q);
+  float inside = 1.0 - smoothstep(0.92, 1.06, aq);
+  float qc = clamp(q, -1.0, 1.0);
+  float nz = sqrt(max(1.0 - qc * qc, 0.0));
+
+  // glass shading: dark body, bright specular streak, fresnel-like rim
+  vec3 n = normalize(vec3(qc * 0.95, 0.15 * sin(lr * 3.0 + id), nz));
+  vec3 L = normalize(vec3(-0.35, 0.55, 0.75));
+  vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+  float spec = pow(max(dot(n, H), 0.0), 48.0);
+  float spec2 = pow(max(dot(n, H), 0.0), 12.0);
+  float fres = pow(1.0 - nz, 2.2);
+  float rim = smoothstep(0.62, 0.98, aq) * inside;
+
+  // liquid variation along the swirl
+  float flow = 0.5 + 0.5 * sin(lr * 2.4 - ang * 1.5 + id * 1.7 - travel * 0.8);
+  float flow2 = 0.5 + 0.5 * sin(lr * 5.1 + ang * 2.0 - travel * 1.3);
+
+  vec3 deep = vec3(0.04, 0.06, 0.28);
+  vec3 blue = vec3(0.12, 0.38, 1.00);
+  vec3 purp = vec3(0.55, 0.18, 0.95);
+  vec3 glass = mix(blue, purp, clamp(0.25 + 0.55 * mids + 0.20 * flow - 0.15, 0.0, 1.0));
+  glass = mix(deep, glass, 0.55 + 0.35 * flow2);
+
+  float body = (0.035 + 0.16 * nz * nz + 0.08 * flow) * inside;
+  vec3 col = vec3(0.003, 0.004, 0.012);
+  col += glass * body * (0.95 + 1.15 * kick + 0.40 * bass);
+  col += mix(glass, vec3(0.75, 0.85, 1.0), 0.45) * (fres * 0.55 + rim * 0.85) * inside;
+  col += vec3(0.92, 0.96, 1.0) * spec * 2.1 * inside * (0.80 + 0.7 * kick);
+  col += glass * spec2 * 0.35 * inside;
+  // thin bright edge so the ribbon reads as a glass tube, not a painted band
+  float edgeLine = exp(-pow((aq - 0.90) * 14.0, 2.0)) * inside;
+  col += mix(vec3(0.55, 0.75, 1.0), vec3(0.85, 0.65, 1.0), mids) * edgeLine * (0.55 + 0.45 * kick);
+
+  // bubbles: one log-polar cell evaluation per pixel
+  float drift = travel * 1.6;
+  vec2 lp = vec2(ang / TAU * 14.0 + lr * 1.7, lr * 3.4 - drift);
+  vec2 cid = floor(lp);
+  vec2 cf = fract(lp);
+  float bh = g16Hash(cid);
+  float bh2 = g16Hash(cid + vec2(19.0, 7.0));
+  float bh3 = g16Hash(cid + vec2(3.0, 41.0));
+  vec2 bc = vec2(0.28 + 0.44 * bh2, 0.28 + 0.44 * bh3);
+  float bd = length((cf - bc) * vec2(1.55, 1.05));
+  float present = step(0.62, bh);
+  float rad = 0.20 + 0.10 * bh2;
+  float ring = exp(-pow((bd - rad) * 22.0, 2.0));
+  float dotS = exp(-pow(length(cf - bc - vec2(-0.035, 0.04)) / (rad * 0.38), 2.0));
+  float bub = present * (ring * 0.85 + dotS * 1.15) * smoothstep(0.06, 0.16, r);
+  float sparkle = 1.0 + 1.6 * highs;
+  col += mix(vec3(0.55, 0.75, 1.0), vec3(0.9, 0.75, 1.0), mids) * bub * 0.85 * sparkle;
+  col += vec3(1.0) * present * dotS * (0.35 + 0.9 * highs);
+
+  float centre = smoothstep(0.020, 0.085, r);
   col *= centre;
   return col;
 }
@@ -2206,6 +2318,7 @@ vec3 renderWire15(vec2 tubeP) {
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
+  if (varF > 25.5) return renderGlass16(tubeP);  // pass 16 liquid glass swirl
   if (varF > 24.5) return renderWire15(tubeP);   // pass 15 neon wireframe polyhedra tunnel
   if (varF > 22.5) return renderHelix14(tubeP, varF > 23.5 ? 1.0 : 0.0);   // pass 14 helix families
   if (varF > 4.5) {
@@ -3020,6 +3133,27 @@ function wrapVisualDriver(fn) {
           // do not create a ping-pong: prev2 == current neighbour pattern after replacement
           if (prev2 && prev2 === next1) { /* unchanged by replacement */ }
           scenes[i].look = wLook; scenes[i].chrome = 1; scenes[i].chromeVar = 25;
+          placed = true;
+        }
+      }
+    }
+
+
+    // pass 16: guarantee the liquid glass swirl appears at least once
+    {
+      const gLook = 'chrome:glass-swirl';
+      if (!scenes.some(sc => sc.look === gLook)) {
+        let placed = false;
+        for (let i = 1; i < scenes.length - 1 && !placed; i++) {
+          const cur = scenes[i].look;
+          if (cur.startsWith('chrome:helix-') || cur === 'chrome:wire-neon') continue;
+          const prev1 = scenes[i - 1].look, prev2 = i >= 2 ? scenes[i - 2].look : null;
+          const next1 = scenes[i + 1].look, next2 = i + 2 < scenes.length ? scenes[i + 2].look : null;
+          if (gLook === prev1 || gLook === prev2 || gLook === next1 || gLook === next2) continue;
+          // don't replace a scene if that would drop a look that appears only once
+          const count = scenes.filter(sc => sc.look === cur).length;
+          if (count < 2) continue;
+          scenes[i].look = gLook; scenes[i].chrome = 1; scenes[i].chromeVar = 26;
           placed = true;
         }
       }
