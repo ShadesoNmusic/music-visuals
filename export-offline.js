@@ -124,7 +124,7 @@ async function encodeAudio({ buffer, startSample, endSample, gain, channels, onP
 
 // ---------- main ----------
 export async function exportOffline(o) {
-  const { canvas, buffer, start, end, gain = 1, onProgress = () => {}, cancelled = () => false } = o;
+  const { canvas, buffer, start, end, gain = 1, onProgress = () => {}, cancelled = () => false, stopped = () => false } = o;  // pass 13: stopped = Stop & Save (finalise what is rendered)
   const t0 = performance.now();
   const support = await probeOfflineSupport();
   if (!support.videoEncoder || !support.h264) throw new Error('offline export unsupported');
@@ -143,7 +143,6 @@ export async function exportOffline(o) {
   const endFrame = Math.round(endT * EXPORT_FPS);
   const nFrames = Math.max(1, endFrame - startFrame);
   const startSample = Math.round(startFrame / EXPORT_FPS * sr);
-  const endSample = Math.min(buffer.length, Math.round((startFrame + nFrames) / EXPORT_FPS * sr));
 
   const muxer = new Muxer({
     target: new ArrayBufferTarget(),
@@ -152,26 +151,6 @@ export async function exportOffline(o) {
     fastStart: 'in-memory',
     firstTimestampBehavior: 'strict',
   });
-
-  // audio first (fast), 0..15 %
-  const au = await encodeAudio({ buffer, startSample, endSample, gain, channels, cancelled, onProgress: f => onProgress(0.15 * f, 'audio') });
-  const frameDurUs = 1024 * 1e6 / sr;
-  const maxAudioUs = nFrames / EXPORT_FPS * 1e6;
-  for (let i = 0; i < au.frames.length; i++) {
-    const ts = au.timestamps ? au.timestamps[i] - (au.timestamps[0] || 0) : Math.round(i * frameDurUs);
-    if (ts >= maxAudioUs + frameDurUs) break; // don't run past the video
-    muxer.addAudioChunkRaw(au.frames[i], 'key', Math.max(0, Math.round(ts)), Math.round(frameDurUs),
-      i === 0 ? { decoderConfig: { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: channels, description: au.description } } : undefined);
-  }
-
-  // pass 12b: never ship a silent file. Require real audio chunks covering the video, and non-silent source.
-  {
-    const expected = Math.floor((endSample - startSample) / 1024);
-    let peak = 0;
-    for (let c = 0; c < channels && peak < 1e-4; c++) { const d = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)); for (let i = startSample; i < endSample; i += 64) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
-    if (!au.frames.length || au.frames.length < expected * 0.9) throw new Error('audio encode produced ' + au.frames.length + '/' + expected + ' AAC frames');
-    if (peak > 1e-4 && !au.frames.some(f => f.length > 16)) throw new Error('audio encode produced only empty frames');
-  }
 
   // video: render at the live canvas size (same pixels as live playback) and scale into the export
   // frame (1080x1920, or 720x1280) on a 2D canvas. Resizing the GL canvas would change the rendered
@@ -186,11 +165,12 @@ export async function exportOffline(o) {
     output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
     error: (e) => { vencErr = e; },
   });
-  let done = 0;
+  let done = 0, stoppedEarly = false;
   try {
     venc.configure({ codec, width: W, height: H, bitrate, framerate: EXPORT_FPS, avc: { format: 'avc' }, latencyMode: 'quality' });
     for (let n = 0; n < nFrames; n++) {
       if (cancelled()) throw new Error('cancelled');
+      if (stopped() && done > 0) { stoppedEarly = true; break; }   // pass 13: Stop & Save
       if (vencErr) throw vencErr;
       const f = startFrame + n;
       window.__setTime(f / EXPORT_FPS);
@@ -212,8 +192,34 @@ export async function exportOffline(o) {
     try { if (venc.state !== 'closed') venc.close(); } catch (e) {}
     window.__renderScale?.lock(false);
   }
+  if (cancelled()) throw new Error('cancelled');
+  const nOut = done;
+  if (nOut < 1) throw new Error('cancelled');
+  const endSample = Math.min(buffer.length, Math.round((startFrame + nOut) / EXPORT_FPS * sr));
+  // pass 13: audio after video, trimmed to the frames actually rendered (Stop & Save)
+  const au = await encodeAudio({ buffer, startSample, endSample, gain, channels, cancelled, onProgress: f => onProgress(0.15 * f, 'audio') });
+  const frameDurUs = 1024 * 1e6 / sr;
+  const maxAudioUs = nOut / EXPORT_FPS * 1e6;
+  for (let i = 0; i < au.frames.length; i++) {
+    const ts = au.timestamps ? au.timestamps[i] - (au.timestamps[0] || 0) : Math.round(i * frameDurUs);
+    if (ts >= maxAudioUs + frameDurUs) break; // don't run past the video
+    muxer.addAudioChunkRaw(au.frames[i], 'key', Math.max(0, Math.round(ts)), Math.round(frameDurUs),
+      i === 0 ? { decoderConfig: { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: channels, description: au.description } } : undefined);
+  }
+
+  // pass 12b: never ship a silent file. Require real audio chunks covering the video, and non-silent source.
+  {
+    const expected = Math.floor((endSample - startSample) / 1024);
+    let peak = 0;
+    for (let c = 0; c < channels && peak < 1e-4; c++) { const d = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)); for (let i = startSample; i < endSample; i += 64) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
+    if (!au.frames.length || au.frames.length < expected * 0.9) throw new Error('audio encode produced ' + au.frames.length + '/' + expected + ' AAC frames');
+    if (peak > 1e-4 && !au.frames.some(f => f.length > 16)) throw new Error('audio encode produced only empty frames');
+  }
+
+
+  if (cancelled()) throw new Error('cancelled');
   muxer.finalize();
   const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
   onProgress(1, 'done');
-  return { blob, mime: 'video/mp4', width: W, height: H, frames: nFrames, startFrame, bitrate, audioEncoder: au.encoder, seconds: (performance.now() - t0) / 1000 };
+  return { blob, mime: 'video/mp4', width: W, height: H, frames: nOut, startFrame, bitrate, audioEncoder: au.encoder, stoppedEarly, seconds: (performance.now() - t0) / 1000 };
 }
