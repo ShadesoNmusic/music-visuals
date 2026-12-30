@@ -2024,52 +2024,56 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
   vec3 col;
   if (chromeHelix < 0.5) {
     // ---- NEON HELIX: colour groups of thin glowing filaments on dark navy ----
-    float ph = ang + 2.15 * lr - 0.62 * travel;
-    float G = 6.0;
+    float ph = ang + 3.55 * lr - 0.62 * travel;
+    float G = 8.0;
     float cell = TAU / G;
     float x = ph / cell;
     float gid = floor(x + 0.5);
     float dx = (x - gid) * cell;
-    float spacing = 0.046;
-    float fi = clamp(floor(dx / spacing + 0.5), -2.0, 2.0);
+    float spacing = 0.050;
+    float fi = clamp(floor(dx / spacing + 0.5), -1.0, 1.0);   // pass 18: 3 filaments per group so gaps stay dark
     float d = dx - fi * spacing;
     float wpx = aa * 0.7;
-    float w = 0.0024 * (1.0 + 0.35 * bass) + wpx;
+    float w = 0.0017 * (1.0 + 0.35 * bass) + wpx;
     float ad = abs(d);
     float core = 1.0 - smoothstep(w * 0.35, w + wpx * 0.8, ad);
-    float glow = exp(-ad / 0.016);
-    float k = mod(gid, 3.0);
+    float glow = exp(-ad / 0.010);
+    float bloom = exp(-ad / 0.048);   // pass 18: wide low-amplitude bloom, no post-blur
+    float gwrap = mod(gid, G);
+    float k = mod(gwrap, 3.0);   // pass 18: periodic across the atan branch cut
     vec3 c = k < 0.5 ? vec3(0.10, 0.55, 1.00) : (k < 1.5 ? vec3(1.00, 0.15, 0.62) : vec3(1.00, 0.70, 0.14));
     { const vec3 kk = vec3(0.5773503); float h = (mids - 0.5) * 0.7; float cs = cos(h), sn = sin(h);
       c = max(c * cs + cross(kk, c) * sn + kk * dot(kk, c) * (1.0 - cs), 0.0); }
-    float bright = 3.1 + 1.2 * bass;
+    float bright = 2.05 + 0.8 * bass;
     col = vec3(0.008, 0.012, 0.038);
-    col += c * glow * 0.95 * bright;
+    col += c * glow * 0.55 * bright;
+    col += c * bloom * 0.12 * bright;
     col += c * core * 1.05 * bright;
     col += mix(c, vec3(1.0), 0.8) * core * (1.0 - smoothstep(0.0, w * 0.5, ad)) * 0.9 * bright;
 
     float grpHalf = 2.0 * spacing + 0.012;
     float near = 1.0 - smoothstep(grpHalf, grpHalf + 0.07, abs(dx));
-    vec2 sc = vec2(ang * max(r, 0.04), lr) * vec2(280.0, 190.0) + vec2(travel * 3.0, -travel * 9.0);
+    vec2 sc = gl_FragCoord.xy / res.y * vec2(150.0, 150.0) + vec2(travel * 3.0, -travel * 9.0);
     vec2 sid = floor(sc);
     float sp = h14Hash(sid);
     vec2 sf = fract(sc) - 0.5;
-    float dot_ = 1.0 - smoothstep(0.03, 0.16, length(sf));
+    float dot_ = 1.0 - smoothstep(0.06, 0.28, length(sf));
     float tw = 0.35 + 0.65 * sin(t * 8.0 + sp * 60.0);
-    float dust = step(0.76, sp) * dot_ * tw * (0.25 + 0.75 * near);
-    col += mix(c, vec3(1.0), 0.45) * dust * (1.8 + 2.0 * highs);
+    float dust = step(0.48, sp) * dot_ * tw * (0.55 + 0.45 * near);
+    col += mix(c, vec3(1.0), 0.65) * dust * (4.2 + 2.6 * highs);
 
     float grpOuter = 2.0 * spacing;
     float outside = step(grpOuter, abs(dx));
-    float along = ph * 42.0;
-    float barId = floor(along);
+    // pass 18: bars counted per turn (264), ids wrapped, so fract/hash stay continuous across the atan branch cut
+    float along = ph / TAU * 264.0;
+    float barId = mod(floor(along), 264.0);
     float bar = abs(fract(along) - 0.5) * 2.0;
-    float bh = h14Hash(vec2(barId, floor(gid) * 7.0 + 31.0));
-    float spikeLen = (0.045 + 0.13 * highs) * (0.30 + 0.70 * bh);
+    float bh = h14Hash(vec2(barId, mod(gid, G) * 7.0 + 31.0));
+    float spikeLen = (0.070 + 0.16 * highs) * (0.40 + 0.60 * bh);
     float distOut = max(abs(dx) - grpOuter, 0.0) * r;
-    float spike = outside * (1.0 - smoothstep(spikeLen * 0.35, spikeLen, distOut)) * (1.0 - smoothstep(0.10, 0.28, bar));
+    float spike = outside * (1.0 - smoothstep(spikeLen * 0.45, spikeLen, distOut)) * (1.0 - smoothstep(0.16, 0.42, bar));
     spike *= smoothstep(0.16, 0.30, r);
-    col += mix(c, vec3(1.0), 0.25) * spike * (2.1 + 1.6 * highs);
+    col += mix(c, vec3(1.0), 0.35) * spike * (3.0 + 1.8 * highs);
     col *= centre;
   } else {
     // ---- CHROME HELIX: glossy liquid-chrome streaks of varying width on black ----
@@ -2078,11 +2082,12 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
     float arms = 4.0;
     float cell = TAU / arms;
     float x = ph / cell;
-    float id = floor(x + 0.5);
-    float d = (x - id) * cell;
+    float id0 = floor(x + 0.5);
+    float d = (x - id0) * cell;
+    float id = mod(id0, arms);   // pass 18: seamless arm id
     float wv = 0.5 + 0.5 * sin(lr * 1.8 - ang + id * 2.1 - travel * 0.4);
     float wv2 = 0.5 + 0.5 * sin(lr * 3.9 + ang * 2.0 + id * 1.3);
-    float hw = (0.09 + 0.22 * wv * wv + 0.07 * wv2) * (1.0 + 0.25 * bass);
+    float hw = (0.20 + 0.34 * wv * wv + 0.12 * wv2) * (1.0 + 0.25 * bass);
     float q = d / max(hw, 1e-3);
     float inS = 1.0 - smoothstep(1.0 - aa / hw * 1.6, 1.0 + aa / hw * 1.6, abs(q));
     float qc = clamp(q, -1.0, 1.0);
@@ -2101,9 +2106,9 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
     float env = 0.75 + 0.25 * sin(lr * 2.2 + id * 1.6 - travel * 0.6);
     // dark shoulders, mid-grey body, narrow white specular
     float streak = pow(0.5 + 0.5 * sin(lr * 34.0 + qc * 3.0 + id * 4.0), 3.0);
-    float v = 0.015 + 0.16 * diff * edge + 0.14 * brush * edge + 0.06 * brush2 * edge + 0.42 * streak * edge;
-    v *= mix(0.02, 1.0, pow(edge, 1.4));
-    v += 6.5 * spec;
+    float v = 0.10 + 0.28 * diff * edge + 0.20 * brush * edge + 0.10 * brush2 * edge + 0.46 * streak * edge;
+    v *= mix(0.28, 1.0, pow(edge, 1.1));
+    v += 7.5 * spec;
     v += 0.45 * spec2 * edge;
     v *= env * (1.05 + 0.35 * bass);
     float fil = exp(-pow((abs(q) - 1.38) * 18.0, 2.0)) * step(0.35, h14Hash(vec2(id, 5.0)));
@@ -2247,8 +2252,9 @@ vec3 renderGlass16(vec2 tubeP) {
   float ph = ang + 2.35 * lr - 1.15 * travel;
   const float ARMS = 4.0;
   float x = ph * ARMS / TAU;
-  float id = floor(x);
+  float id0 = floor(x);
   float f = fract(x);
+  float id = mod(id0, ARMS);   // pass 18: seamless arm id
   float d = (f - 0.5) * 2.0;                     // -1..1 across the band cell
 
   // cheap fake refraction: offset the band lookup by a pseudo-normal
@@ -2272,13 +2278,13 @@ vec3 renderGlass16(vec2 tubeP) {
   float rim = smoothstep(0.62, 0.98, aq) * inside;
 
   // liquid variation along the swirl
-  float flow = 0.5 + 0.5 * sin(lr * 2.4 - ang * 1.5 + id * 1.7 - travel * 0.8);
+  float flow = 0.5 + 0.5 * sin(lr * 2.4 - ang * 2.0 + id * 1.7 - travel * 0.8);
   float flow2 = 0.5 + 0.5 * sin(lr * 5.1 + ang * 2.0 - travel * 1.3);
 
   vec3 deep = vec3(0.04, 0.06, 0.28);
-  vec3 blue = vec3(0.12, 0.38, 1.00);
+  vec3 blue = vec3(0.06, 0.46, 1.00);
   vec3 purp = vec3(0.55, 0.18, 0.95);
-  vec3 glass = mix(blue, purp, clamp(0.25 + 0.55 * mids + 0.20 * flow - 0.15, 0.0, 1.0));
+  vec3 glass = mix(blue, purp, clamp(0.02 + 0.22 * mids + 0.08 * flow, 0.0, 1.0));
   glass = mix(deep, glass, 0.55 + 0.35 * flow2);
 
   float body = (0.035 + 0.16 * nz * nz + 0.08 * flow) * inside;
@@ -2296,9 +2302,11 @@ vec3 renderGlass16(vec2 tubeP) {
   vec2 lp = vec2(ang / TAU * 14.0 + lr * 1.7, lr * 3.4 - drift);
   vec2 cid = floor(lp);
   vec2 cf = fract(lp);
-  float bh = g16Hash(cid);
-  float bh2 = g16Hash(cid + vec2(19.0, 7.0));
-  float bh3 = g16Hash(cid + vec2(3.0, 41.0));
+  // pass 18: bubble ids repeat every 14 angular cells, so the atan branch cut stays seamless
+  vec2 cidp = vec2(mod(cid.x, 14.0), cid.y);
+  float bh = g16Hash(cidp);
+  float bh2 = g16Hash(cidp + vec2(19.0, 7.0));
+  float bh3 = g16Hash(cidp + vec2(3.0, 41.0));
   vec2 bc = vec2(0.28 + 0.44 * bh2, 0.28 + 0.44 * bh3);
   float bd = length((cf - bc) * vec2(1.55, 1.05));
   float present = step(0.62, bh);
@@ -2344,7 +2352,7 @@ vec3 renderVortex17(vec2 tubeP) {
   float mids = clamp(uBsA.z, 0.0, 1.0);
   float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
 
-  float ph = ang + 2.15 * lr - 1.05 * travel;
+  float ph = ang + 3.40 * lr - 1.85 * travel;   // pass 18: stronger swirl
   // 3 octaves of value noise, warped by the swirl phase
   // cos/sin of the swirl phase keeps the noise continuous across the atan branch cut
   vec2 q = vec2(cos(ph), sin(ph)) * 1.55 + vec2(lr * 0.55, -lr * 0.85 + travel * 0.15);
@@ -2352,8 +2360,8 @@ vec3 renderVortex17(vec2 tubeP) {
   float n2 = v17Noise(q * 2.05 + vec2(n1 * 1.4, -n1 * 0.8) + 3.1);
   float n3 = v17Noise(q * 4.10 + vec2(-n2, n2) * 1.2 + 7.7);
   float neb = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
-  float arms = 0.5 + 0.5 * sin(ph * 2.0 + neb * 3.2);
-  float dens = smoothstep(0.36, 0.82, neb * 0.72 + arms * 0.34);
+  float arms = 0.5 + 0.5 * sin(ph * 4.0 + neb * 3.2);   // twice the arms
+  float dens = smoothstep(0.30, 0.76, neb * 0.74 + arms * 0.38);
   dens *= 0.55 + 0.45 * arms;
 
   // purple, teal, orange; mids drift the hue among them
@@ -2364,10 +2372,12 @@ vec3 renderVortex17(vec2 tubeP) {
   vec3 cA = mix(purp, teal, smoothstep(0.00, 0.38, hue));
   vec3 cB = mix(teal, oran, smoothstep(0.38, 0.72, hue));
   vec3 nebCol = mix(cA, cB, smoothstep(0.34, 0.70, hue));
-  nebCol = mix(nebCol, purp, smoothstep(0.78, 1.00, hue) * 0.65);
+  nebCol = mix(nebCol, oran, 0.28 + 0.55 * smoothstep(0.30, 0.85, hue));
+  nebCol = mix(nebCol, purp, smoothstep(0.90, 1.00, hue) * 0.35);
 
-  vec3 col = vec3(0.004, 0.003, 0.012);
-  float bright = 0.42 + 1.05 * kick + 0.35 * bass;
+  vec3 col = vec3(0.012, 0.008, 0.022);
+  float bright = 1.05 + 0.80 * kick + 0.28 * bass;
+  col += nebCol * (0.055 + 0.06 * dens);
   col += nebCol * dens * bright * (0.55 + 0.55 * smoothstep(0.04, 0.35, r));
   // faint swirl filaments
   float fil = pow(arms, 6.0) * dens;
@@ -2386,32 +2396,6 @@ vec3 renderVortex17(vec2 tubeP) {
   tw = mix(0.55, tw, 0.35 + 0.65 * highs);
   vec3 starCol = mix(vec3(0.85, 0.90, 1.0), nebCol, 0.25);
   col += starCol * star * tw * (0.7 + 1.5 * highs);
-
-  // side portal rings in screen space, left and right of the frame
-  vec2 scr = (gl_FragCoord.xy - 0.5 * res) / res.y;
-  float rot = t * 0.35;
-  for (int i = 0; i < 3; i++) {
-    float fi = float(i);
-    float side = (i == 1) ? 1.0 : -1.0;
-    vec2 c = vec2(side * 0.195, (i == 0) ? 0.30 : (i == 1 ? -0.06 : -0.34));
-    float rad = 0.072 + 0.010 * fi;
-    float ell = 0.62;
-    float ca = cos(rot + fi * 0.8);
-    float sa = sin(rot + fi * 0.8);
-    vec2 d = scr - c;
-    vec2 e = vec2(ca * d.x - sa * d.y, sa * d.x + ca * d.y);
-    e.x /= ell;
-    float ed = length(e) / rad;
-    float rim = exp(-pow((ed - 1.0) * 16.0, 2.0));
-    float inner = (1.0 - smoothstep(0.15, 0.95, ed)) * 0.22;
-    float glow = exp(-abs(ed - 1.0) * 5.0) * 0.35;
-    vec3 pc = (i == 0) ? teal : (i == 1 ? purp : oran);
-    { const vec3 kk = vec3(0.5773503); float h = (mids - 0.5) * 0.7; float cs = cos(h), sn = sin(h);
-      pc = max(pc * cs + cross(kk, pc) * sn + kk * dot(kk, pc) * (1.0 - cs), 0.0); }
-    float flash = 0.75 + 1.8 * kick + 0.45 * bass;
-    col += pc * (rim * 1.55 * flash + glow * 0.9 + inner * (0.7 + 0.6 * kick));
-    col += vec3(1.0) * rim * 0.25 * flash;
-  }
 
   float centre = smoothstep(0.018, 0.080, r);
   col *= centre;
