@@ -146,7 +146,7 @@
   <div class="dlbtns" id="dlrec" style="display:none">
     <button id="recstop" class="stop">Stop &amp; Save</button>
   </div>
-  <p id="dlmsg">Recording happens in real time while the track plays. Keep this tab visible.</p>
+  <p id="dlmsg">Exports an MP4 video (30 fps) of the track. Keep this tab open until it finishes.</p>
   <a id="dlshare" href="#" role="button">Open / Share video</a>
   <p id="dlshareerr" role="alert"></p>
 </div>
@@ -173,6 +173,7 @@
 <script type="module">
 import { start, setDriver } from './visual.stage2.js?v=stage2';
 import { analyzeAudioBuffer, makeDriver, FPS } from './stage1-audio-analyzer.js';
+import { exportOffline, probeOfflineSupport } from './export-offline.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('c');
@@ -233,6 +234,7 @@ let lastShown = -1;
 function tick(){
   if (buffer && driver){
     const t = position();
+    if (offlineBusy) return;   // pass 12: offline export drives the visual time itself
     window.__governor?.(performance.now());
     window.__setTime(t);
     if (Math.abs(t - lastShown) > 0.05){ lastShown = t; updateHud(t); }
@@ -514,6 +516,7 @@ window.addEventListener('pagehide', () => {
 });
 
 // recording state
+let offlineBusy = false, offlineCancel = false, offlineSupported = null;
 let recording = false, recorder = null, recChunks = [], recDest = null, recStream = null, recMime = '', recStartPos = 0, recWall0 = 0, recTimer = null, lastBlobUrl = null;
 const MIME_PREFS = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm'];
 function pickMime(){
@@ -536,8 +539,61 @@ function setRecordingUi(on){
   hudPinned = on;
 }
 function fmtRec(t){ t = Math.max(0, t); const m = Math.floor(t / 60), s = Math.floor(t % 60); return m + ':' + String(s).padStart(2, '0'); }
-function startRecording(fromStart){
+async function startOfflineExport(fromStart){
+  if (recording || offlineBusy || !buffer) return;
+  if (offlineSupported === null){ try { const s = await probeOfflineSupport(); offlineSupported = !!(s.videoEncoder && s.h264); } catch (e) { offlineSupported = false; } }
+  if (!offlineSupported) return startRecording(fromStart, true);
+  if (recording || offlineBusy) return;
+  pause();
+  const startAt = fromStart ? 0 : position();
+  if (fromStart) offset = 0;
+  let endAt = duration;
+  if (typeof window.__exportEnd === 'number' && window.__exportEnd > startAt) endAt = Math.min(duration, window.__exportEnd);
+  offlineBusy = true; offlineCancel = false; recording = true;
+  $('dlshare').classList.remove('on');
+  setRecordingUi(true);
+  $('recstop').textContent = 'Cancel';
+  $('rectime').textContent = '0%';
+  dlMsg('Exporting MP4 (30 fps)… keep this tab open.');
+  showHud(true);
+  const wall0 = performance.now();
+  let result = null, failure = null;
+  try {
+    result = await exportOffline({
+      canvas, buffer, start: startAt, end: endAt,
+      gain: gain ? gain.gain.value : 1,
+      cancelled: () => offlineCancel,
+      onProgress: (f) => { const pct = Math.round(f * 100); $('rectime').textContent = pct + '%'; dlMsg('Exporting MP4 (30 fps)… ' + pct + '%'); },
+    });
+  } catch (e) { failure = e; }
+  offlineBusy = false; recording = false;
+  setRecordingUi(false); hudPinned = false;
+  $('recstop').textContent = 'Stop & Save';
+  window.__setTime(position());
+  if (failure){
+    if (String(failure.message) === 'cancelled') dlMsg('Export cancelled.');
+    else { console.error(failure); dlMsg('Export failed: ' + (failure && failure.message || failure), true); }
+    return;
+  }
+  const base = (trackName || 'track').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'track';
+  const filename = base + '-visualizer.mp4';
+  closeShareOverlay();
+  if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+  lastBlobUrl = URL.createObjectURL(result.blob);
+  lastExport = { blob: result.blob, filename, mime: 'video/mp4', url: lastBlobUrl };
+  const a = document.createElement('a');
+  a.href = lastBlobUrl; a.download = filename; a.rel = 'noopener'; a.style.display = 'none';
+  document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+  const share = $('dlshare'); share.href = lastBlobUrl; share.classList.add('on');
+  share.textContent = 'Open / Share video (' + filename + ', ' + fmtSize(result.blob.size) + ')';
+  setShareError('');
+  dlMsg('Saved ' + filename + ' (' + (result.blob.size / 1048576).toFixed(1) + ' MB, ' + result.width + 'x' + result.height + ', 30 fps MP4). If the download did not start, use "Open / Share video" and save it from there.');
+  window.__stage1Export = { blob: result.blob, filename, mime: 'video/mp4', size: result.blob.size, url: lastBlobUrl, offline: true, width: result.width, height: result.height, frames: result.frames, audioEncoder: result.audioEncoder, exportSeconds: result.seconds, wallSeconds: (performance.now() - wall0) / 1000 };
+  openDlPanel();
+}
+function startRecording(fromStart, fallback){
   if (recording || !buffer) return;
+  if (!fallback) return startOfflineExport(fromStart);
   const err = exportSupportError();
   if (err){ dlMsg(err, true); return; }
   ensureCtx();
@@ -577,6 +633,7 @@ function startRecording(fromStart){
   showHud(true);
 }
 function finishRecording(why){
+  if (offlineBusy){ offlineCancel = true; dlMsg('Cancelling export…'); return; }
   if (!recording || !recorder) return;
   recording = false;
   clearInterval(recTimer);
@@ -609,7 +666,7 @@ function saveRecording(){
   window.__stage1Export = { blob, filename, mime: type, size: blob.size, url: lastBlobUrl };
   openDlPanel();
 }
-function resetExportUi(){ if (recording) return; closeShareOverlay(); setShareError(''); $('dlshare').classList.remove('on'); dlMsg('Recording happens in real time while the track plays. Keep this tab visible.'); }
+function resetExportUi(){ if (recording) return; closeShareOverlay(); setShareError(''); $('dlshare').classList.remove('on'); dlMsg('Exports an MP4 video (30 fps) of the track. Keep this tab open until it finishes.'); }
 $('recfull').addEventListener('click', () => startRecording(true));
 $('rechere').addEventListener('click', () => startRecording(false));
 $('recstop').addEventListener('click', () => finishRecording('manual'));
