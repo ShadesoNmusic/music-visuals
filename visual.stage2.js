@@ -1516,11 +1516,57 @@ vec3 ytTint(vec3 c, vec3 baseTint) {
   return mix(baseTint, vec3(1.0), white) * hi;
 }
 
+uniform vec4 uYtPal0[20];
+uniform vec4 uYtPal1[20];
+int gYtSlot = 0;
+vec3 ytPal(int i) {
+  if (gYtSlot == 0) return uYtPal0[i].xyz;
+  return uYtPal1[i].xyz;
+}
+
+#define ypA0 ytPal(0)
+#define ypA1 ytPal(1)
+#define ypA2 ytPal(2)
+#define ypA3 ytPal(3)
+#define ypA4 ytPal(4)
+#define ypA5 ytPal(5)
+#define ypA6 ytPal(6)
+#define ypA7 ytPal(7)
+#define ypA8 ytPal(8)
+#define ypA9 ytPal(9)
+#define ypA10 ytPal(10)
+#define ypA11 ytPal(11)
+#define ypA12 ytPal(12)
+#define ypA13 ytPal(13)
+#define ypA14 ytPal(14)
+#define ypA15 ytPal(15)
+#define ypA16 ytPal(16)
+#define ypA17 ytPal(17)
+#define ypA18 ytPal(18)
+#define ypA19 ytPal(19)
+#define ypB0 ytPal(0)
+#define ypB1 ytPal(1)
+#define ypB2 ytPal(2)
+#define ypB3 ytPal(3)
+#define ypB4 ytPal(4)
+#define ypB5 ytPal(5)
+#define ypB6 ytPal(6)
+#define ypB7 ytPal(7)
+#define ypB8 ytPal(8)
+#define ypB9 ytPal(9)
+#define ypB10 ytPal(10)
+#define ypB11 ytPal(11)
+#define ypC0 ytPal(0)
+#define ypC1 ytPal(1)
+#define ypC2 ytPal(2)
+#define ypC3 ytPal(3)
+#define ypC4 ytPal(4)
 vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                   float bendL, float bendMag, vec2 bendDir,
                   float tension, float inhale, float explode, float dimScale, float varF,
-                  vec4 yP0, vec4 yP1, vec4 yC0, vec4 yC1, vec4 yC2) {
+                  vec4 yP0, vec4 yP1, vec4 yC0, vec4 yC1, vec4 yC2, int ySlot) {
   int vIdx = int(yP0.y + 0.5);
+  gYtSlot = ySlot;
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
   float downbeat = uBsE.z;
   float swap = clamp(uBsF.z, 0.0, 1.0);
@@ -1533,48 +1579,6 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   if (vIdx == 5) {
     // ---- Look A (YT 2:14:35): Kaleidoscope-mirrored black tunnel, red neon rays, 3-beat dot/ring/arc cycle ----
-    vec3 ypA0 = vec3(0.045, 0.012, 0.016);   // original palette
-    vec3 ypA1 = vec3(1.00, 0.05, 0.08);   // original palette
-    vec3 ypA2 = vec3(1.00, 0.62, 0.70);   // original palette
-    vec3 ypA3 = vec3(0.30, 0.02, 0.05);   // original palette
-    vec3 ypA4 = vec3(0.95, 0.62, 0.68);   // original palette
-    vec3 ypA5 = vec3(1.00, 0.55, 0.58);   // original palette
-    vec3 ypA6 = vec3(1.00, 0.98, 0.99);   // original palette
-    vec3 ypA7 = vec3(1.00, 0.22, 0.30);   // original palette
-    vec3 ypA8 = vec3(1.00, 0.94, 0.96);   // original palette
-    vec3 ypA9 = vec3(1.00, 0.78, 0.76);   // original palette
-    vec3 ypA10 = vec3(1.00, 0.75, 0.72);   // original palette
-    vec3 ypA11 = vec3(0.42, 0.015, 0.025);   // original palette
-    vec3 ypA12 = vec3(1.00, 0.10, 0.10);   // original palette
-    vec3 ypA13 = vec3(1.00, 0.62, 0.58);   // original palette
-    vec3 ypA14 = vec3(1.00, 0.30, 0.30);   // original palette
-    vec3 ypA15 = vec3(1.00, 0.86, 0.84);   // original palette
-    vec3 ypA16 = vec3(0.55, 0.30, 0.32);   // original palette
-    vec3 ypA17 = vec3(1.00, 0.93, 0.95);   // original palette
-    vec3 ypA18 = vec3(1.00, 0.14, 0.18);   // original palette
-    vec3 ypA19 = vec3(1.00, 0.45, 0.50);   // original palette
-    if (yP0.z < 0.5) {
-      ypA0 = ytTint(vec3(0.045, 0.012, 0.016), yC0.xyz);
-      ypA1 = ytTint(vec3(1.00, 0.05, 0.08), yC0.xyz);
-      ypA2 = ytTint(vec3(1.00, 0.62, 0.70), yC0.xyz);
-      ypA3 = ytTint(vec3(0.30, 0.02, 0.05), yC0.xyz);
-      ypA4 = ytTint(vec3(0.95, 0.62, 0.68), yC0.xyz);
-      ypA5 = ytTint(vec3(1.00, 0.55, 0.58), yC0.xyz);
-      ypA6 = ytTint(vec3(1.00, 0.98, 0.99), yC0.xyz);
-      ypA7 = ytTint(vec3(1.00, 0.22, 0.30), yC0.xyz);
-      ypA8 = ytTint(vec3(1.00, 0.94, 0.96), yC0.xyz);
-      ypA9 = ytTint(vec3(1.00, 0.78, 0.76), yC1.xyz);
-      ypA10 = ytTint(vec3(1.00, 0.75, 0.72), yC1.xyz);
-      ypA11 = ytTint(vec3(0.42, 0.015, 0.025), yC1.xyz);
-      ypA12 = ytTint(vec3(1.00, 0.10, 0.10), yC1.xyz);
-      ypA13 = ytTint(vec3(1.00, 0.62, 0.58), yC1.xyz);
-      ypA14 = ytTint(vec3(1.00, 0.30, 0.30), yC1.xyz);
-      ypA15 = ytTint(vec3(1.00, 0.86, 0.84), yC1.xyz);
-      ypA16 = ytTint(vec3(0.55, 0.30, 0.32), yC1.xyz);
-      ypA17 = ytTint(vec3(1.00, 0.93, 0.95), yC0.xyz);
-      ypA18 = ytTint(vec3(1.00, 0.14, 0.18), yC0.xyz);
-      ypA19 = ytTint(vec3(1.00, 0.45, 0.50), yC0.xyz);
-    }
     float ta = atan(uvBase.y, uvBase.x);
     float secA = TAU / yP0.x;
     float aM = abs(mod(ta + TAU, secA) - 0.5 * secA) / (0.5 * secA); // [0,1] mirrored in 8 sectors
@@ -1619,6 +1623,9 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float dCore = 1.0 - smoothstep(0.10, 0.24, dotR);
       float dGlow = exp(-dotR * dotR * 6.5);
       // Pass 10b: metallic beads - sphere normal, specular, bevel rim, dark lower edge (thickness), dark-to-bright gradient
+      float amp = (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
+      float bead = 1.0 - smoothstep(0.20, 0.27, dotR);
+      if (dotR < 0.27) {
       vec2 dq = vec2(dAng * 1.35, (wf - 0.5) * 4.2);
       // pass 10c: bead shading only where the bead is drawn (dotR < 0.27); outside, bead = 0 so these terms are unused
       float diff = 0.0, specB = 0.0, nz = 0.0;
@@ -1631,7 +1638,6 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
         diff = clamp(dot(nrm, vec3(-0.45113, 0.55138, 0.70176)), 0.0, 1.0);
         specB = pow(clamp(dot(nrm, vec3(-0.35046, 0.45059, 0.82107)), 0.0, 1.0), 18.0);
       }
-      float bead = 1.0 - smoothstep(0.20, 0.27, dotR);
       float bevelB = smoothstep(0.13, 0.20, dotR) * bead;                 // raised rim
       float thickB = bevelB * clamp(0.5 + 0.5 * (nxy.y) * -1.0, 0.0, 1.0); // lower side face darker
       float grad = 0.08 + 0.92 * diff;                                     // dark-to-bright across the bead
@@ -1640,8 +1646,8 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       metalB *= 1.0 - 0.70 * thickB;
       metalB += ypA5 * bevelB * (0.35 + 0.65 * diff) * 0.9;
       metalB += ypA6 * specB * 2.6;
-      float amp = (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
       col += metalB * bead * 1.75 * amp;
+      }
       col += mix(ypA7, ypA8, dCore) * dGlow * (1.0 - bead) * 0.95 * amp;
       gapMask *= 1.0 - 0.6 * dCore;
     } else if (phase < 1.5) {
@@ -1667,13 +1673,13 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float tickShade = 0.45 + 0.55 * clamp(0.5 + (wf - 0.5) * 8.0, 0.0, 1.0);
       vec3 tickM = neonRed * ticks * tickShade * 1.05;
       tickM *= 1.0 - 0.55 * tickBev;
-      tickM += ypA10 * ticks * (1.0 - tickBev) * 0.0;
       col += (metalT * band * 1.35 + tickM) * (0.90 + 0.45 * kick);
     } else {
       // Beat 3: thick segmented red arc blocks sweeping outward to the edges
       float arcRad = 1.0 - smoothstep(0.13, 0.19, dRing);
       float arcSeg = smoothstep(yC2.y, yC2.z, abs(fract(aM * yC2.x) - 0.5));
       float arcMask = arcRad * arcSeg;
+      if (arcMask > 0.0) {
       // Pass 10: metallic red arc blocks with bevels, side faces (thickness) and depth falloff
       float sgnR = (wf - 0.5) < 0.0 ? -1.0 : 1.0;          // -1 / +1 = the two radial edges of the band
       float eAng = abs(fract(aM * yC2.x) - 0.5);             // 0.5 at segment centre, ~0.145 at segment gap
@@ -1699,6 +1705,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       metal += mix(ypA14, ypA15, 0.45) * rimLit * 1.15 * (0.4 + 0.6 * depthA);
       metal = mix(metal, metal * ypA16, 1.0 - depthA);
       col += metal * arcMask * (0.95 + 0.50 * kick) * mix(1.05, 0.92, swap);
+      }
       gapMask *= 1.0 - 0.75 * arcMask;
     }
 
@@ -1722,32 +1729,6 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   } else if (vIdx == 6) {
     // ---- Look B (YT 2:15:21): Octagonal dark panelled tube, magenta speaker-cone discs + cyan-white LED rows, NO rotation, mirrored ----
-    vec3 ypB0 = vec3(0.032, 0.022, 0.055);   // original palette
-    vec3 ypB1 = vec3(0.14, 0.08, 0.24);   // original palette
-    vec3 ypB2 = vec3(0.62, 0.10, 0.70);   // original palette
-    vec3 ypB3 = vec3(0.70, 0.08, 0.72);   // original palette
-    vec3 ypB4 = vec3(0.98, 0.10, 0.92);   // original palette
-    vec3 ypB5 = vec3(0.56, 0.12, 1.00);   // original palette
-    vec3 ypB6 = vec3(1.0, 0.85, 1.0);   // original palette
-    vec3 ypB7 = vec3(1.0, 0.75, 1.0);   // original palette
-    vec3 ypB8 = vec3(0.05, 0.84, 1.00);   // original palette
-    vec3 ypB9 = vec3(0.92, 0.98, 1.00);   // original palette
-    vec3 ypB10 = vec3(0.75, 0.35, 1.00);   // original palette
-    vec3 ypB11 = vec3(0.78, 0.55, 1.00);   // original palette
-    if (yP0.z < 0.5) {
-      ypB0 = ytTint(vec3(0.032, 0.022, 0.055), yC0.xyz);
-      ypB1 = ytTint(vec3(0.14, 0.08, 0.24), yC0.xyz);
-      ypB2 = ytTint(vec3(0.62, 0.10, 0.70), yC0.xyz);
-      ypB3 = ytTint(vec3(0.70, 0.08, 0.72), yC0.xyz);
-      ypB4 = ytTint(vec3(0.98, 0.10, 0.92), yC0.xyz);
-      ypB5 = ytTint(vec3(0.56, 0.12, 1.00), yC0.xyz);
-      ypB6 = ytTint(vec3(1.0, 0.85, 1.0), yC0.xyz);
-      ypB7 = ytTint(vec3(1.0, 0.75, 1.0), yC0.xyz);
-      ypB8 = ytTint(vec3(0.05, 0.84, 1.00), yC1.xyz);
-      ypB9 = ytTint(vec3(0.92, 0.98, 1.00), yC1.xyz);
-      ypB10 = ytTint(vec3(0.75, 0.35, 1.00), yC0.xyz);
-      ypB11 = ytTint(vec3(0.78, 0.55, 1.00), yC0.xyz);
-    }
     float taB = atan(tubeP.y, tubeP.x);
     float secB = TAU / yP0.x;
     float octOff = mod(taB + TAU + 0.5 * secB, secB) - 0.5 * secB;  // [-pi/8, pi/8]
@@ -1775,7 +1756,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     // Pass 10: shrink discs toward the centre
     float dScale = mix(1.0, 0.80, farB);
     rDisc /= dScale;
-    rDisc /= yP0.w;
+    rDisc *= yC2.w;
     // recess shadow ring in the wall around each disc (set-in look)
     float recess = exp(-(((rDisc - 0.80) / 0.07)*((rDisc - 0.80) / 0.07)));
     col *= 1.0 - 0.55 * recess * (1.0 - 0.5 * farB);
@@ -1811,7 +1792,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     // Intense cyan-white square LED lights in concentric rows between the disc columns (at |uAng| near 1.0)
     float seamX = 1.0 - abs(uAng); // 0 right on the octagonal rib between facets
     vec2 ledP = vec2(seamX * 3.8, fract(zB * 5.6 * yP1.x) - 0.5);
-    float ledBox = max(abs(ledP.x - 0.42) * 1.45, abs(ledP.y) * 2.25) / yP1.z;
+    float ledBox = max(abs(ledP.x - 0.42) * 1.45, abs(ledP.y) * 2.25) * yC0.w;
     float ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox);
     float ledHalo = exp(-ledBox * ledBox * 3.2) * (1.0 - smoothstep(0.85, 1.25, ledBox));
     float ledPulse = (0.85 + 0.50 * snare + 0.25 * kick) * mix(0.88, 1.25, swap);
@@ -1831,18 +1812,6 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   } else {
     // ---- Look C (YT 2:18:20): Near-black mirrored gold/amber particle stream + radial edge streaks + downbeat/snare burst clusters ----
-    vec3 ypC0 = vec3(0.032, 0.022, 0.008);   // original palette
-    vec3 ypC1 = vec3(1.00, 0.74, 0.16);   // original palette
-    vec3 ypC2 = vec3(1.00, 0.46, 0.06);   // original palette
-    vec3 ypC3 = vec3(1.00, 0.94, 0.76);   // original palette
-    vec3 ypC4 = vec3(1.00, 0.86, 0.48);   // original palette
-    if (yP0.z < 0.5) {
-      ypC0 = ytTint(vec3(0.032, 0.022, 0.008), yC0.xyz);
-      ypC1 = ytTint(vec3(1.00, 0.74, 0.16), yC0.xyz);
-      ypC2 = ytTint(vec3(1.00, 0.46, 0.06), yC0.xyz);
-      ypC3 = ytTint(vec3(1.00, 0.94, 0.76), yC0.xyz);
-      ypC4 = ytTint(vec3(1.00, 0.86, 0.48), yC0.xyz);
-    }
     float taC = atan(uvBase.y, uvBase.x);
     float secC = TAU / yP0.x;
     float aM = abs(mod(taC + TAU, secC) - 0.5 * secC) / (0.5 * secC); // 8-fold mirrored
@@ -1875,7 +1844,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       col += pc1 * (c1 * 1.15 + g1 * 0.55) * (0.72 + 0.45 * burst) * mix(1.15, 0.92, swap);
     }
 
-    vec3 yC2layer = yP0.z > 0.5 ? goldC : ytTint(vec3(1.00, 0.74, 0.16), yC1.xyz);
+    vec3 yC2layer = ytPal(5);
     // Layer 2: mid-scale golden sparks & edge speed-streaks
     vec2 p2 = vec2(aM * 8.0 * yP1.x, zC * 5.2 * yP1.x);
     vec2 id2 = floor(p2);
@@ -1955,16 +1924,53 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
   return col * dim * pin * dimScale;
 }
 
+#undef ypA0
+#undef ypA1
+#undef ypA2
+#undef ypA3
+#undef ypA4
+#undef ypA5
+#undef ypA6
+#undef ypA7
+#undef ypA8
+#undef ypA9
+#undef ypA10
+#undef ypA11
+#undef ypA12
+#undef ypA13
+#undef ypA14
+#undef ypA15
+#undef ypA16
+#undef ypA17
+#undef ypA18
+#undef ypA19
+#undef ypB0
+#undef ypB1
+#undef ypB2
+#undef ypB3
+#undef ypB4
+#undef ypB5
+#undef ypB6
+#undef ypB7
+#undef ypB8
+#undef ypB9
+#undef ypB10
+#undef ypB11
+#undef ypC0
+#undef ypC1
+#undef ypC2
+#undef ypC3
+#undef ypC4
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
   if (varF > 4.5) {
     if (slot == 0) {
       return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale,
-                          float(uYt0P0.y), uYt0P0, uYt0P1, uYt0C0, uYt0C1, uYt0C2);
+                          float(uYt0P0.y), uYt0P0, uYt0P1, uYt0C0, uYt0C1, uYt0C2, 0);
     }
     return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale,
-                        float(uYt1P0.y), uYt1P0, uYt1P1, uYt1C0, uYt1C1, uYt1C2);
+                        float(uYt1P0.y), uYt1P0, uYt1P1, uYt1C0, uYt1C1, uYt1C2, 1);
   }
   return renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale, varF);
 }
@@ -2744,9 +2750,34 @@ export function start(canvas){
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
   const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsN','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
   const YU = [0, 1].map(s => ['P0','P1','C0','C1','C2'].map(n => gl.getUniformLocation(pr, 'uYt' + s + n)));
+  const YPalDefs = {"A":[[[0.045,0.012,0.016],0],[[1.0,0.05,0.08],0],[[1.0,0.62,0.7],0],[[0.3,0.02,0.05],0],[[0.95,0.62,0.68],0],[[1.0,0.55,0.58],0],[[1.0,0.98,0.99],0],[[1.0,0.22,0.3],0],[[1.0,0.94,0.96],0],[[1.0,0.78,0.76],1],[[1.0,0.75,0.72],1],[[0.42,0.015,0.025],1],[[1.0,0.1,0.1],1],[[1.0,0.62,0.58],1],[[1.0,0.3,0.3],1],[[1.0,0.86,0.84],1],[[0.55,0.3,0.32],1],[[1.0,0.93,0.95],0],[[1.0,0.14,0.18],0],[[1.0,0.45,0.5],0]],"B":[[[0.032,0.022,0.055],0],[[0.14,0.08,0.24],0],[[0.62,0.1,0.7],0],[[0.7,0.08,0.72],0],[[0.98,0.1,0.92],0],[[0.56,0.12,1.0],0],[[1.0,0.85,1.0],0],[[1.0,0.75,1.0],0],[[0.05,0.84,1.0],1],[[0.92,0.98,1.0],1],[[0.75,0.35,1.0],0],[[0.78,0.55,1.0],0]],"C":[[[0.032,0.022,0.008],0],[[1.0,0.74,0.16],0],[[1.0,0.46,0.06],0],[[1.0,0.94,0.76],0],[[1.0,0.86,0.48],0],[[1.0,0.74,0.16],1]]};
+  const YPalLoc = [gl.getUniformLocation(pr, 'uYtPal0[0]'), gl.getUniformLocation(pr, 'uYtPal1[0]')];
+  const YPalCache = {};
+  function uploadYtPalette(slot, key, row) {
+    if (!YPalCache[key]) {
+      const fam = row[0][1] === 5 ? 'A' : row[0][1] === 6 ? 'B' : 'C';
+      const data = new Float32Array(80);
+      YPalDefs[fam].forEach(([c, which], i) => {
+        let out = c;
+        if (row[0][2] < 0.5 && !(fam === 'C' && i === 5 && row[0][2] > 0.5)) {
+          const hi = Math.max(c[0], c[1], c[2]), lo = Math.min(c[0], c[1], c[2]);
+          const white = Math.min(1, Math.max(0, lo / Math.max(hi, 1e-4)));
+          const base = row[2 + which];
+          out = [0,1,2].map(k => (base[k] + (1 - base[k]) * white) * hi);
+        }
+        data[i*4] = out[0]; data[i*4+1] = out[1]; data[i*4+2] = out[2];
+      });
+      const params = row.map(v => v.slice());
+      if (fam === 'B') { params[4][3] = 1 / row[0][3]; params[2][3] = 1 / row[1][2]; }
+      YPalCache[key] = { data, params };
+    }
+    gl.uniform4fv(YPalLoc[slot], YPalCache[key].data);
+    return YPalCache[key].params;
+  }
   function uploadYt(slot, v) {
-    const row = YT_LOOK_PARAMS[Math.round(v)];
+    let row = YT_LOOK_PARAMS[Math.round(v)];
     if (!row) return;
+    row = uploadYtPalette(slot, Math.round(v), row);
     const locs = YU[slot];
     for (let i = 0; i < locs.length; i++) gl.uniform4f(locs[i], row[i][0], row[i][1], row[i][2], row[i][3]);
   }
