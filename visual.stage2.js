@@ -1518,55 +1518,13 @@ vec3 ytTint(vec3 c, vec3 baseTint) {
 
 uniform vec4 uYtPal0[20];
 uniform vec4 uYtPal1[20];
-int gYtSlot = 0;
-vec3 ytPal(int i) {
-  if (gYtSlot == 0) return uYtPal0[i].xyz;
-  return uYtPal1[i].xyz;
-}
 
-#define ypA0 ytPal(0)
-#define ypA1 ytPal(1)
-#define ypA2 ytPal(2)
-#define ypA3 ytPal(3)
-#define ypA4 ytPal(4)
-#define ypA5 ytPal(5)
-#define ypA6 ytPal(6)
-#define ypA7 ytPal(7)
-#define ypA8 ytPal(8)
-#define ypA9 ytPal(9)
-#define ypA10 ytPal(10)
-#define ypA11 ytPal(11)
-#define ypA12 ytPal(12)
-#define ypA13 ytPal(13)
-#define ypA14 ytPal(14)
-#define ypA15 ytPal(15)
-#define ypA16 ytPal(16)
-#define ypA17 ytPal(17)
-#define ypA18 ytPal(18)
-#define ypA19 ytPal(19)
-#define ypB0 ytPal(0)
-#define ypB1 ytPal(1)
-#define ypB2 ytPal(2)
-#define ypB3 ytPal(3)
-#define ypB4 ytPal(4)
-#define ypB5 ytPal(5)
-#define ypB6 ytPal(6)
-#define ypB7 ytPal(7)
-#define ypB8 ytPal(8)
-#define ypB9 ytPal(9)
-#define ypB10 ytPal(10)
-#define ypB11 ytPal(11)
-#define ypC0 ytPal(0)
-#define ypC1 ytPal(1)
-#define ypC2 ytPal(2)
-#define ypC3 ytPal(3)
-#define ypC4 ytPal(4)
+
 vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                   float bendL, float bendMag, vec2 bendDir,
                   float tension, float inhale, float explode, float dimScale, float varF,
                   vec4 yP0, vec4 yP1, vec4 yC0, vec4 yC1, vec4 yC2, int ySlot) {
   int vIdx = int(yP0.y + 0.5);
-  gYtSlot = ySlot;
   float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
   float downbeat = uBsE.z;
   float swap = clamp(uBsF.z, 0.0, 1.0);
@@ -1579,6 +1537,69 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   if (vIdx == 5) {
     // ---- Look A (YT 2:14:35): Kaleidoscope-mirrored black tunnel, red neon rays, 3-beat dot/ring/arc cycle ----
+    vec3 ypA0;
+    vec3 ypA1;
+    vec3 ypA2;
+    vec3 ypA3;
+    vec3 ypA4;
+    vec3 ypA5;
+    vec3 ypA6;
+    vec3 ypA7;
+    vec3 ypA8;
+    vec3 ypA9;
+    vec3 ypA10;
+    vec3 ypA11;
+    vec3 ypA12;
+    vec3 ypA13;
+    vec3 ypA14;
+    vec3 ypA15;
+    vec3 ypA16;
+    vec3 ypA17;
+    vec3 ypA18;
+    vec3 ypA19;
+    if (ySlot == 0) {
+      ypA0 = uYtPal0[0].xyz;
+      ypA1 = uYtPal0[1].xyz;
+      ypA2 = uYtPal0[2].xyz;
+      ypA3 = uYtPal0[3].xyz;
+      ypA4 = uYtPal0[4].xyz;
+      ypA5 = uYtPal0[5].xyz;
+      ypA6 = uYtPal0[6].xyz;
+      ypA7 = uYtPal0[7].xyz;
+      ypA8 = uYtPal0[8].xyz;
+      ypA9 = uYtPal0[9].xyz;
+      ypA10 = uYtPal0[10].xyz;
+      ypA11 = uYtPal0[11].xyz;
+      ypA12 = uYtPal0[12].xyz;
+      ypA13 = uYtPal0[13].xyz;
+      ypA14 = uYtPal0[14].xyz;
+      ypA15 = uYtPal0[15].xyz;
+      ypA16 = uYtPal0[16].xyz;
+      ypA17 = uYtPal0[17].xyz;
+      ypA18 = uYtPal0[18].xyz;
+      ypA19 = uYtPal0[19].xyz;
+    } else {
+      ypA0 = uYtPal1[0].xyz;
+      ypA1 = uYtPal1[1].xyz;
+      ypA2 = uYtPal1[2].xyz;
+      ypA3 = uYtPal1[3].xyz;
+      ypA4 = uYtPal1[4].xyz;
+      ypA5 = uYtPal1[5].xyz;
+      ypA6 = uYtPal1[6].xyz;
+      ypA7 = uYtPal1[7].xyz;
+      ypA8 = uYtPal1[8].xyz;
+      ypA9 = uYtPal1[9].xyz;
+      ypA10 = uYtPal1[10].xyz;
+      ypA11 = uYtPal1[11].xyz;
+      ypA12 = uYtPal1[12].xyz;
+      ypA13 = uYtPal1[13].xyz;
+      ypA14 = uYtPal1[14].xyz;
+      ypA15 = uYtPal1[15].xyz;
+      ypA16 = uYtPal1[16].xyz;
+      ypA17 = uYtPal1[17].xyz;
+      ypA18 = uYtPal1[18].xyz;
+      ypA19 = uYtPal1[19].xyz;
+    }
     float ta = atan(uvBase.y, uvBase.x);
     float secA = TAU / yP0.x;
     float aM = abs(mod(ta + TAU, secA) - 0.5 * secA) / (0.5 * secA); // [0,1] mirrored in 8 sectors
@@ -1729,6 +1750,45 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   } else if (vIdx == 6) {
     // ---- Look B (YT 2:15:21): Octagonal dark panelled tube, magenta speaker-cone discs + cyan-white LED rows, NO rotation, mirrored ----
+    vec3 ypB0;
+    vec3 ypB1;
+    vec3 ypB2;
+    vec3 ypB3;
+    vec3 ypB4;
+    vec3 ypB5;
+    vec3 ypB6;
+    vec3 ypB7;
+    vec3 ypB8;
+    vec3 ypB9;
+    vec3 ypB10;
+    vec3 ypB11;
+    if (ySlot == 0) {
+      ypB0 = uYtPal0[0].xyz;
+      ypB1 = uYtPal0[1].xyz;
+      ypB2 = uYtPal0[2].xyz;
+      ypB3 = uYtPal0[3].xyz;
+      ypB4 = uYtPal0[4].xyz;
+      ypB5 = uYtPal0[5].xyz;
+      ypB6 = uYtPal0[6].xyz;
+      ypB7 = uYtPal0[7].xyz;
+      ypB8 = uYtPal0[8].xyz;
+      ypB9 = uYtPal0[9].xyz;
+      ypB10 = uYtPal0[10].xyz;
+      ypB11 = uYtPal0[11].xyz;
+    } else {
+      ypB0 = uYtPal1[0].xyz;
+      ypB1 = uYtPal1[1].xyz;
+      ypB2 = uYtPal1[2].xyz;
+      ypB3 = uYtPal1[3].xyz;
+      ypB4 = uYtPal1[4].xyz;
+      ypB5 = uYtPal1[5].xyz;
+      ypB6 = uYtPal1[6].xyz;
+      ypB7 = uYtPal1[7].xyz;
+      ypB8 = uYtPal1[8].xyz;
+      ypB9 = uYtPal1[9].xyz;
+      ypB10 = uYtPal1[10].xyz;
+      ypB11 = uYtPal1[11].xyz;
+    }
     float taB = atan(tubeP.y, tubeP.x);
     float secB = TAU / yP0.x;
     float octOff = mod(taB + TAU + 0.5 * secB, secB) - 0.5 * secB;  // [-pi/8, pi/8]
@@ -1812,6 +1872,24 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
   } else {
     // ---- Look C (YT 2:18:20): Near-black mirrored gold/amber particle stream + radial edge streaks + downbeat/snare burst clusters ----
+    vec3 ypC0;
+    vec3 ypC1;
+    vec3 ypC2;
+    vec3 ypC3;
+    vec3 ypC4;
+    if (ySlot == 0) {
+      ypC0 = uYtPal0[0].xyz;
+      ypC1 = uYtPal0[1].xyz;
+      ypC2 = uYtPal0[2].xyz;
+      ypC3 = uYtPal0[3].xyz;
+      ypC4 = uYtPal0[4].xyz;
+    } else {
+      ypC0 = uYtPal1[0].xyz;
+      ypC1 = uYtPal1[1].xyz;
+      ypC2 = uYtPal1[2].xyz;
+      ypC3 = uYtPal1[3].xyz;
+      ypC4 = uYtPal1[4].xyz;
+    }
     float taC = atan(uvBase.y, uvBase.x);
     float secC = TAU / yP0.x;
     float aM = abs(mod(taC + TAU, secC) - 0.5 * secC) / (0.5 * secC); // 8-fold mirrored
@@ -1844,7 +1922,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       col += pc1 * (c1 * 1.15 + g1 * 0.55) * (0.72 + 0.45 * burst) * mix(1.15, 0.92, swap);
     }
 
-    vec3 yC2layer = ytPal(5);
+    vec3 yC2layer = ySlot == 0 ? uYtPal0[5].xyz : uYtPal1[5].xyz;
     // Layer 2: mid-scale golden sparks & edge speed-streaks
     vec2 p2 = vec2(aM * 8.0 * yP1.x, zC * 5.2 * yP1.x);
     vec2 id2 = floor(p2);
@@ -1924,43 +2002,6 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
   return col * dim * pin * dimScale;
 }
 
-#undef ypA0
-#undef ypA1
-#undef ypA2
-#undef ypA3
-#undef ypA4
-#undef ypA5
-#undef ypA6
-#undef ypA7
-#undef ypA8
-#undef ypA9
-#undef ypA10
-#undef ypA11
-#undef ypA12
-#undef ypA13
-#undef ypA14
-#undef ypA15
-#undef ypA16
-#undef ypA17
-#undef ypA18
-#undef ypA19
-#undef ypB0
-#undef ypB1
-#undef ypB2
-#undef ypB3
-#undef ypB4
-#undef ypB5
-#undef ypB6
-#undef ypB7
-#undef ypB8
-#undef ypB9
-#undef ypB10
-#undef ypB11
-#undef ypC0
-#undef ypC1
-#undef ypC2
-#undef ypC3
-#undef ypC4
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
