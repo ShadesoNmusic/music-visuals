@@ -1282,8 +1282,11 @@ vec3 cbLightCol(vec2 id, float kick, float snare, float hat, float tt, float cbT
   if (cbIsPatternLit(id, cbThr, vIdx, kick)) {
     float hc = cbHash(id * 2.17 + vec2(41.7, 13.9));
     vec3 lc = cbVariantTint(vIdx, hc);
-    float pulse = hc < 0.50 ? (1.00 + 0.45 * kick) : (1.00 + 0.45 * snare + 0.20 * kick);
-    if (vIdx == 2 && mod(id.y, 5.0) < 0.5) pulse = 0.88 + 0.95 * kick;
+    float swap = clamp(uBsF.z, 0.0, 1.0);
+    float isSec = step(0.50, hc);
+    float swapGlow = mix(mix(1.34, 0.66, isSec), mix(0.66, 1.34, isSec), swap);
+    float pulse = (hc < 0.50 ? (1.00 + 0.45 * kick) : (1.00 + 0.45 * snare + 0.20 * kick)) * swapGlow;
+    if (vIdx == 2 && mod(id.y, 5.0) < 0.5) pulse = (0.88 + 0.95 * kick) * (0.80 + 0.40 * swapGlow);
     return lc * pulse;
   }
   if (hat > 0.18) {
@@ -1502,6 +1505,264 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
   return col * dim * pin * dimScale;
 }
 
+// ---- Stage 3a pass 9: Three YT-inspired chrome-tube looks (A=5, B=6, C=7) + 1.667R dots layer ----
+vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
+                  float bendL, float bendMag, vec2 bendDir,
+                  float tension, float inhale, float explode, float dimScale, float varF) {
+  int vIdx = int(floor(varF + 0.5));
+  float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
+  float downbeat = uBsE.z;
+  float swap = clamp(uBsF.z, 0.0, 1.0);
+  float rp = length(tubeP);
+  float px = 1.0 / res.y;
+  float travelLog = gChromeTravel * (2.45 / 5.2);
+  vec3 col = vec3(0.002, 0.0025, 0.004);
+  vec3 dotTint = vec3(1.0);
+  float gapMask = 1.0;
+
+  if (vIdx == 5) {
+    // ---- Look A (YT 2:14:35): Kaleidoscope-mirrored black tunnel, red neon rays, 3-beat dot/ring/arc cycle ----
+    float ta = atan(uvBase.y, uvBase.x);
+    float secA = TAU / 8.0;
+    float aM = abs(mod(ta + TAU, secA) - 0.5 * secA) / (0.5 * secA); // [0,1] mirrored in 8 sectors
+    float zA = lzE + travelLog;
+
+    // Dark metallic ribbed tube base so edges read cleanly
+    float rib = smoothstep(0.06, 0.0, abs(fract(aM * 4.0) - 0.5));
+    float seam = smoothstep(0.08, 0.0, abs(fract(zA * 3.0) - 0.5));
+    col += vec3(0.045, 0.012, 0.016) * (rib * 0.7 + seam * 0.5 + 0.30);
+
+    // Long thin red neon rays shooting outward along mirrored spokes
+    float dRay1 = abs(aM - 0.22);
+    float dRay2 = abs(aM - 0.72);
+    float rayW = 0.020 + 0.018 * smoothstep(2.0, 0.4, lzE);
+    float r1 = exp(-pow(dRay1 / rayW, 2.0));
+    float r2 = exp(-pow(dRay2 / (rayW * 1.15), 2.0));
+    float rayPulse = 0.55 + 0.45 * sin(zA * 5.0 - aM * 3.0);
+    float raySeg = smoothstep(0.10, 0.45, fract(zA * 0.55 + 0.25));
+    float rayMask = max(r1 * (0.65 + 0.35 * raySeg), r2 * 0.75 * rayPulse);
+    vec3 neonRed = vec3(1.00, 0.05, 0.08);
+    vec3 hotPink = vec3(1.00, 0.62, 0.70);
+    col += mix(neonRed, hotPink, smoothstep(0.65, 0.98, rayMask)) * rayMask * (1.05 + 0.55 * kick) * mix(1.15, 0.88, swap);
+
+    // 3-beat cycle at fixed tube depths rushing outward: 0 = white dot ring, 1 = thin red ticked ring, 2 = thick red arc blocks
+    float wCoord = zA * 0.82 + floor(barPos) * 0.0;
+    float wid = floor(wCoord);
+    float wf = fract(wCoord);
+    float phase = mod(wid, 3.0);
+    float dRing = abs(wf - 0.5);
+    if (phase < 0.5) {
+      // Beat 1: burst ring of bright white-pink dots around the centre
+      float dAng = fract(aM * 2.0) - 0.5;
+      float dotR = length(vec2(dAng * 1.35, (wf - 0.5) * 4.2));
+      float dCore = 1.0 - smoothstep(0.10, 0.24, dotR);
+      float dGlow = exp(-dotR * dotR * 6.5);
+      col += mix(vec3(1.00, 0.22, 0.30), vec3(1.00, 0.94, 0.96), dCore) * (dGlow * 0.95 + dCore * 1.45) * (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
+      gapMask *= 1.0 - 0.6 * dCore;
+    } else if (phase < 1.5) {
+      // Beat 2: thin red concentric ring with radial tick marks
+      float ringCore = exp(-pow(dRing / 0.032, 2.0));
+      float tickAng = smoothstep(0.16, 0.04, abs(fract(aM * 4.0) - 0.5));
+      float tickRad = smoothstep(0.16, 0.03, dRing);
+      float ticks = tickAng * tickRad;
+      col += neonRed * (ringCore * 1.45 + ticks * 0.95) * (0.90 + 0.45 * kick);
+      col += hotPink * ringCore * 0.40;
+    } else {
+      // Beat 3: thick segmented red arc blocks sweeping outward to the edges
+      float arcRad = 1.0 - smoothstep(0.13, 0.19, dRing);
+      float arcSeg = smoothstep(0.12, 0.17, abs(fract(aM * 2.0) - 0.5));
+      float arcMask = arcRad * arcSeg;
+      float arcBev = 1.0 - smoothstep(0.0, 0.04, abs(dRing - 0.14));
+      col += neonRed * (arcMask * 0.92 + arcBev * arcSeg * 0.75) * (0.88 + 0.55 * kick);
+      col += vec3(1.00, 0.35, 0.28) * arcMask * 0.22;
+      gapMask *= 1.0 - 0.75 * arcMask;
+    }
+
+    // Scattered small red & white sparks streaming outward
+    vec2 spA = vec2(aM * 12.0, zA * 8.5);
+    vec2 idA = floor(spA);
+    float hA = cbHash(idA + vec2(13.7, 29.1));
+    if (hA > 0.76) {
+      vec2 jA = vec2(cbHash(idA + vec2(4.1, 9.2)), cbHash(idA + vec2(8.3, 2.7))) * 0.6 + 0.2;
+      float dsA = length(fract(spA) - jA);
+      float pt = 1.0 - smoothstep(0.05, 0.18, dsA);
+      vec3 spCol = hA > 0.90 ? vec3(1.00, 0.93, 0.95) : vec3(1.00, 0.14, 0.18);
+      col += spCol * pt * (1.15 + 0.50 * hat);
+    }
+
+    // Crisp hot pink-white pinpoint rim just outside the black centre (keeps inner 3% hole dark!)
+    float pinR_A = 0.036 * shortSide;
+    float rimCore = exp(-pow((rp - pinR_A * 1.38) / (0.011 * shortSide), 2.0));
+    col += mix(neonRed, hotPink, 0.72) * rimCore * (0.75 + 0.40 * kick);
+    dotTint = vec3(1.00, 0.45, 0.50);
+
+  } else if (vIdx == 6) {
+    // ---- Look B (YT 2:15:21): Octagonal dark panelled tube, magenta speaker-cone discs + cyan-white LED rows, NO rotation, mirrored ----
+    float taB = atan(tubeP.y, tubeP.x);
+    float secB = TAU / 8.0;
+    float octOff = mod(taB + TAU + 0.5 * secB, secB) - 0.5 * secB;  // [-pi/8, pi/8]
+    float octR = rp / max(cos(octOff * 0.65), 0.75);
+    float lzB = log(max(1.0 / max(octR, 1e-4), 1e-3));
+    float zB = lzB + travelLog;
+    float uAng = octOff / (0.5 * secB); // [-1, 1] across each octagonal panel
+
+    // Dark gunmetal octagonal wall panels + metallic bevel frames
+    float pFrame = smoothstep(0.06, 0.0, abs(abs(uAng) - 0.76)) + smoothstep(0.07, 0.0, abs(fract(zB * 3.1) - 0.5));
+    col += vec3(0.032, 0.022, 0.055) + vec3(0.14, 0.08, 0.24) * pFrame * 0.55;
+
+    // Glowing magenta/purple speaker-cone discs along the centre of each of the 8 facets
+    vec2 discCell = vec2(uAng * 1.35, fract(zB * 2.8) - 0.5);
+    float rDisc = length(vec2(discCell.x, discCell.y * 1.85));
+    if (rDisc < 0.78) {
+      float outerRing = exp(-pow((rDisc - 0.62) / 0.085, 2.0));
+      float midRing   = exp(-pow((rDisc - 0.38) / 0.070, 2.0));
+      float coneFill  = (1.0 - smoothstep(0.15, 0.66, rDisc)) * 0.42;
+      float lensDot   = 1.0 - smoothstep(0.05, 0.14, rDisc);
+      float discPulse = (0.78 + 0.92 * kick) * mix(1.22, 0.85, swap);
+      vec3 magCol = vec3(0.98, 0.10, 0.92);
+      vec3 purpCol = vec3(0.56, 0.12, 1.00);
+      col += (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * discPulse;
+      gapMask *= 1.0 - 0.80 * (1.0 - smoothstep(0.50, 0.68, rDisc));
+    }
+
+    // Intense cyan-white square LED lights in concentric rows between the disc columns (at |uAng| near 1.0)
+    float seamX = 1.0 - abs(uAng); // 0 right on the octagonal rib between facets
+    vec2 ledP = vec2(seamX * 3.8, fract(zB * 5.6) - 0.5);
+    float ledBox = max(abs(ledP.x - 0.42) * 1.45, abs(ledP.y) * 2.25);
+    float ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox);
+    float ledHalo = exp(-ledBox * ledBox * 3.2) * (1.0 - smoothstep(0.85, 1.25, ledBox));
+    float ledPulse = (0.85 + 0.50 * snare + 0.25 * kick) * mix(0.88, 1.25, swap);
+    vec3 cyanLED = vec3(0.05, 0.84, 1.00);
+    col += (cyanLED * ledHalo * 0.95 + mix(cyanLED, vec3(0.92, 0.98, 1.00), 0.72) * ledCore * 1.20) * ledPulse;
+    gapMask *= 1.0 - 0.70 * ledCore;
+
+    // Sharp purple-violet pinpoint rim just outside the black centre (hole stays dark!)
+    float pinR_B = 0.036 * shortSide;
+    float rimB = exp(-pow((rp - pinR_B * 1.40) / (0.012 * shortSide), 2.0));
+    col += vec3(0.75, 0.35, 1.00) * rimB * (0.75 + 0.45 * kick);
+    dotTint = vec3(0.78, 0.55, 1.00);
+
+  } else {
+    // ---- Look C (YT 2:18:20): Near-black mirrored gold/amber particle stream + radial edge streaks + downbeat/snare burst clusters ----
+    float taC = atan(uvBase.y, uvBase.x);
+    float secC = TAU / 8.0;
+    float aM = abs(mod(taC + TAU, secC) - 0.5 * secC) / (0.5 * secC); // 8-fold mirrored
+    float zC = lzE + travelLog;
+    float edgeStreak = smoothstep(1.30, 0.35, lzE); // particles elongate into short radial streaks near edges
+
+    // Subtle dark warm-bronze chrome tube ribs for structural depth
+    float ribC = smoothstep(0.08, 0.0, abs(fract(aM * 3.0) - 0.5));
+    col += vec3(0.032, 0.022, 0.008) * (0.35 + 0.65 * ribC);
+
+    // ~4s pulse synced to downbeats / snares / bars
+    float barWave = pow(0.5 + 0.5 * cos(barPos * TAU * 0.5), 2.0);
+    float burst = clamp(0.42 + 0.58 * barWave + 0.85 * downbeat + 0.60 * snare + 0.25 * kick, 0.35, 1.85);
+    vec3 goldC  = vec3(1.00, 0.74, 0.16);
+    vec3 amberC = vec3(1.00, 0.46, 0.06);
+    vec3 warmW  = vec3(1.00, 0.94, 0.76);
+
+    // Layer 1: dense streaming gold/amber particles turning into radial streaks at outer edges
+    vec2 p1 = vec2(aM * 14.0, zC * 9.0);
+    vec2 id1 = floor(p1);
+    float h1 = cbHash(id1 + vec2(17.3, 41.9));
+    if (h1 > 0.38) {
+      vec2 j1 = vec2(cbHash(id1 + vec2(3.1, 7.7)), cbHash(id1 + vec2(9.4, 2.3))) * 0.64 + 0.18;
+      vec2 d1 = fract(p1) - j1;
+      d1.y *= mix(1.0, 0.26, edgeStreak); // elongate radially into streaks near edges!
+      float r1 = length(d1);
+      float c1 = 1.0 - smoothstep(0.04, 0.15, r1);
+      float g1 = exp(-r1 * r1 * 18.0);
+      vec3 pc1 = mix(amberC, mix(goldC, warmW, step(0.80, h1)), smoothstep(0.40, 0.82, h1));
+      col += pc1 * (c1 * 1.15 + g1 * 0.55) * (0.72 + 0.45 * burst) * mix(1.15, 0.92, swap);
+    }
+
+    // Layer 2: mid-scale golden sparks & edge speed-streaks
+    vec2 p2 = vec2(aM * 8.0, zC * 5.2);
+    vec2 id2 = floor(p2);
+    float h2 = cbHash(id2 + vec2(53.1, 11.7));
+    if (h2 > 0.56) {
+      vec2 j2 = vec2(cbHash(id2 + vec2(6.7, 14.1)), cbHash(id2 + vec2(2.9, 19.3))) * 0.56 + 0.22;
+      vec2 d2 = fract(p2) - j2;
+      d2.y *= mix(1.0, 0.22, edgeStreak);
+      float r2 = length(d2);
+      float c2 = 1.0 - smoothstep(0.05, 0.18, r2);
+      float g2 = exp(-r2 * r2 * 10.0);
+      col += mix(goldC, warmW, 0.45) * (c2 * 1.25 + g2 * 0.65) * (0.65 + 0.55 * burst) * mix(0.92, 1.20, swap);
+    }
+
+    // Layer 3: mirrored glowing golden cluster blooms & round arrangements on downbeats/snares
+    vec2 p3 = vec2(aM * 3.0, zC * 2.2);
+    vec2 id3 = floor(p3);
+    float h3 = cbHash(id3 + vec2(71.3, 23.7));
+    if (h3 > 0.48) {
+      vec2 j3 = vec2(cbHash(id3 + vec2(11.1, 5.3)), cbHash(id3 + vec2(15.7, 8.9))) * 0.44 + 0.28;
+      float r3 = length(fract(p3) - j3);
+      float clCore = 1.0 - smoothstep(0.06, 0.20, r3);
+      float clRing = exp(-pow((r3 - 0.24) / 0.075, 2.0));
+      float clGlow = exp(-r3 * r3 * 9.5);
+      col += (goldC * (clGlow * 0.72 + clRing * 0.55) + warmW * clCore * 0.95) * burst * 0.95;
+      gapMask *= 1.0 - 0.5 * clCore;
+    }
+
+    // Crisp gold-white pinpoint rim just outside the black centre
+    float pinR_C = 0.042 * shortSide;
+    float rimC = exp(-pow((rp - pinR_C * 1.65) / (0.011 * shortSide), 2.0));
+    col += mix(goldC, warmW, 0.65) * rimC * (0.70 + 0.40 * burst);
+    dotTint = vec3(1.00, 0.86, 0.48);
+  }
+
+  // Bend shading
+  if (bendMag > 0.02) {
+    float side = dot(tubeP, bendDir) / max(rp, 1e-4);
+    float innerWall = smoothstep(-0.2, 0.8, side);
+    col *= 1.0 + bendMag * (0.12 * innerWall - 0.08 * (1.0 - innerWall));
+  }
+  col *= 1.0 - 0.50 * inhale;
+
+  // Same 1.667R bright outer dots layer (1m outside the 1.5m tunnel wall)
+  {
+    const float R_OUT = 1.667;
+    float zOut = tubeZ * R_OUT;
+    float lzOut = log(max(zOut, 1e-3));
+    float taO = (vIdx == 6) ? atan(tubeP.y, tubeP.x) : atan(uvBase.y, uvBase.x);
+    const float SA = 46.0;
+    const float SZ = 7.5;
+    vec2 sp = vec2(mod((taO / TAU + 0.5) * SA, SA), (lzOut + travelLog) * SZ);
+    vec2 sid = floor(sp);
+    sid.x = mod(sid.x, SA);
+    float hs = cbHash(sid + vec2(11.3, 27.9));
+    float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
+    float dens = mix(0.64, 0.34, smoothstep(0.2, 3.0, lzOut)) - 0.14 * midD;
+    if (hs > dens) {
+      vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
+      vec2 d = fract(sp) - jit;
+      vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
+      vec2 dpx = d / max(fw, vec2(1e-5));
+      float rpx = length(dpx);
+      float core = 1.0 - smoothstep(0.55, 1.45, rpx);
+      float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22;
+      float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
+      float bri = (2.60 + 0.75 * kick) * tw;
+      float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rp) * exp(-0.55 * max(lzE - 1.3, 0.0));
+      col += mix(vec3(1.0), dotTint, 0.35) * (core + halo) * bri * gapMask * starFade;
+    }
+  }
+
+  float dim = exp(-0.28 * max(lzE - 1.60, 0.0));
+  float pinR = 0.042 * shortSide;
+  float pin = smoothstep(pinR * 0.45, pinR, rp);
+  return col * dim * pin * dimScale;
+}
+
+vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
+                       float bendL, float bendMag, vec2 bendDir,
+                       float tension, float inhale, float explode, float dimScale, float varF) {
+  if (varF > 4.5) {
+    return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale, varF);
+  }
+  return renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale, varF);
+}
+
 // ---- Stage 3a: Segmented concentric ring gate rushing toward camera ----
 vec3 renderRingGate(vec2 uvBase, vec2 tubeP, float shortSide, float uGate, vec3 cOut, vec3 cIn) {
   float kick = uBsB.x, snare = uBsB.y;
@@ -1716,7 +1977,7 @@ vec3 burningSky(){
     vec3 cOut = vec3(0.0);
     if (uGate < 0.28) {
       cOut = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     }
@@ -1724,7 +1985,7 @@ vec3 burningSky(){
     float bigInner = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
     if (uGate > 0.20 && length(tubeP) < bigInner + 0.015) {
       cIn = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     }
@@ -1741,21 +2002,21 @@ vec3 burningSky(){
 
     if (rp < pRad - band) {
       col = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     } else if (rp > pRad + band) {
       col = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     } else {
       vec3 cOut = outChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
       vec3 cIn = inChrome
-        ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
       float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
@@ -1763,7 +2024,7 @@ vec3 burningSky(){
     }
   } else {
     col = outChrome
-      ? renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+      ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
       : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                        wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0, uBsN.z);
   }
@@ -1939,7 +2200,7 @@ let DRIVER = DEFAULT_DRIVER;
 const REF_LOGR_MIN = 1.33;          // reference chrome min d(log radius)/dt, clip t=20-21.6
 const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
 function wrapVisualDriver(fn) {
-  if (!fn || fn.__pass7) return fn;
+  if (!fn || fn.__pass9) return fn;
   const REF_LOGR_MIN = 0.72;
   const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
   const MAX_SCENE_LEN = 15.0;
@@ -1971,49 +2232,51 @@ function wrapVisualDriver(fn) {
       if (bs.isDownbeat) bars.push(i / AFPS);
     }
 
-    // Pools of >= 4 distinct looks per energy class (deterministic rotation, never repeat prev, never ping-pong with prevPrev)
+    // Pass 9: Chrome-only pool (5 extruded-tile chrome variants + 3 YT looks A/B/C; zero stained-glass/wireframe/lotus)
     const pools = {
       intro: [
-        { look: 'intro:lotus-cyan',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('intro') },
-        { look: 'intro:lotus-violet',    chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('intro') },
-        { look: 'intro:wireframe-indigo',chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'intro:wireframe-amber', chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('intro') },
       ],
       outro: [
-        { look: 'outro:lotus-cyan',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('outro') },
-        { look: 'outro:wireframe-indigo',chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'outro:lotus-violet',    chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('outro') },
-        { look: 'outro:wireframe-amber', chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('outro') },
       ],
       verse: [
-        { look: 'verse:stained-cobalt',        chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'verse:chrome:red-cyan',       chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'verse:stained-teal',          chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('verse') },
-        { look: 'verse:chrome:blue-white',     chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'verse:chrome:magenta-teal',   chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'verse:chrome:amber-white',    chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'verse:chrome:green-cyan',     chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:magenta-teal',        chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('verse') },
       ],
       buildup: [
-        { look: 'buildup:stained-copper',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'buildup:chrome:green-cyan',   chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'buildup:stained-magenta',     chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('buildup') },
-        { look: 'buildup:chrome:amber-white',  chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'buildup:chrome:red-cyan',     chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'buildup:chrome:blue-white',   chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'buildup:chrome:magenta-teal', chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('buildup') },
       ],
       drop: [
-        { look: 'drop:crimson-ember',  chrome: 0, chromeVar: 0, pal: 1, style: 0, w: weightsFor('drop') },
-        { look: 'drop:cyan-violet',    chrome: 0, chromeVar: 0, pal: 2, style: 0, w: weightsFor('drop') },
-        { look: 'drop:orange-indigo',  chrome: 0, chromeVar: 0, pal: 3, style: 0, w: weightsFor('drop') },
-        { look: 'drop:blue-gold',      chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:magenta-teal',        chrome: 1, chromeVar: 2, pal: 3, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 2, style: 0, w: weightsFor('drop') },
       ],
       breakdown: [
-        { look: 'breakdown:wireframe-indigo', chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'breakdown:lotus-cyan',       chrome: 0, chromeVar: 0, pal: 0, style: 0, w: weightsFor('intro') },
-        { look: 'breakdown:wireframe-amber',  chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('breakdown') },
-        { look: 'breakdown:lotus-violet',     chrome: 0, chromeVar: 0, pal: 0, style: 1, w: weightsFor('intro') },
+        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('breakdown') },
       ],
     };
     const cursors = { intro: 0, outro: 0, verse: 0, buildup: 0, drop: 0, breakdown: 0 };
@@ -2079,7 +2342,7 @@ function wrapVisualDriver(fn) {
         const a = cuts[k], b = cuts[k + 1];
         const mid = fn((a + b) * 0.5).bs;
         const label = sec.label;
-        const wantChrome = (label === 'verse' || label === 'buildup') && (mid.chrome > 0.5) && !(si === 1 && k === 0);
+        const wantChrome = true;
         const picked = pickLook(label, wantChrome);
         scenes.push({
           start: a, end: b, len: b - a, label,
@@ -2158,9 +2421,13 @@ function wrapVisualDriver(fn) {
     const poolSizes = {};
     for (const k of Object.keys(pools)) poolSizes[k] = pools[k].length;
     const sameLookPortal = portals.some(p => p.fromLook === p.toLook);
-    const ok = (maxLen <= MAX_SCENE_LEN + 1e-6) && !repeatFound && !pingPongFound && !sameLookPortal;
+    const nonChromeCount = timeline.filter(s => !s.chrome || !s.look.startsWith('chrome:')).length;
+    const hasA = timeline.some(s => s.chromeVar === 5);
+    const hasB = timeline.some(s => s.chromeVar === 6);
+    const hasC = timeline.some(s => s.chromeVar === 7);
+    const ok = (maxLen <= MAX_SCENE_LEN + 1e-6) && !repeatFound && !pingPongFound && !sameLookPortal && (nonChromeCount === 0) && hasA && hasB && hasC;
     if (typeof window !== 'undefined') {
-      window.__visualScenes = { timeline, portals: portals.map(p => ({ t: +p.t.toFixed(3), type: p.portalType, from: p.fromLook, to: p.toLook })), maxLen, repeatFound, pingPongFound, sameLookPortal, poolSizes, ok, bpm, barDur };
+      window.__visualScenes = { timeline, portals: portals.map(p => ({ t: +p.t.toFixed(3), type: p.portalType, from: p.fromLook, to: p.toLook })), maxLen, repeatFound, pingPongFound, sameLookPortal, nonChromeCount, hasA, hasB, hasC, poolSizes, ok, bpm, barDur };
     }
     return { scenes, portals, chromeDepth, AFPS, N, sceneAt };
   }
@@ -2217,7 +2484,7 @@ function wrapVisualDriver(fn) {
     bs.portal = active;
     return { ...out, bs };
   };
-  wrapped.__pass7 = true;
+  wrapped.__pass9 = true;
   return wrapped;
 }
 
