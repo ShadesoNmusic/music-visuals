@@ -569,7 +569,7 @@ async function startOfflineExport(fromStart){
   try {
     result = await exportOffline({
       canvas, buffer, start: startAt, end: endAt,
-      gain: gain ? gain.gain.value : 1,
+      gain: 1,   // pass 12b: export at full level, independent of the player's volume/mute
       cancelled: () => offlineCancel,
       onProgress: (f) => { const pct = Math.round(f * 100); $('rectime').textContent = pct + '%'; dlMsg('Exporting MP4 (30 fps)… ' + pct + '%'); },
     });

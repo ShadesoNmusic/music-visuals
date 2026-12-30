@@ -71,7 +71,10 @@ async function encodeAudio({ buffer, startSample, endSample, gain, channels, onP
     for (let i = 0; i < total; i++) dst[i] = src[startSample + i] * gain;
     planar.push(dst);
   }
-  if (await nativeAacSupported(sr, channels)) {
+  // pass 12b: prefer the tested WASM AAC encoder everywhere; native AudioEncoder only if WASM fails to load.
+  let wasmAac = null;
+  try { wasmAac = (await import('./vendor/aac-encode.js')).default; } catch (e) { console.warn('WASM AAC unavailable', e); }
+  if (!wasmAac && await nativeAacSupported(sr, channels)) {
     const frames = [];
     let description = null, err = null;
     const enc = new AudioEncoder({
@@ -99,8 +102,8 @@ async function encodeAudio({ buffer, startSample, endSample, gain, channels, onP
     // Native encoders: keep encoder timestamps; priming is not trimmed (reported as a limit).
     return { frames: frames.map(f => f.data), timestamps: frames.map(f => f.ts), description: description || ascBytes(sr, channels), priming: 0, encoder: 'native AudioEncoder' };
   }
-  const aac = (await import('./vendor/aac-encode.js')).default;
-  const enc = await aac({ sampleRate: sr, channels, bitrate: A_BITRATE / 1000, profile: 'lc' });
+  if (!wasmAac) throw new Error('no AAC encoder available');
+  const enc = await wasmAac({ sampleRate: sr, channels, bitrate: A_BITRATE / 1000, profile: 'lc' });
   const parts = [];
   const step = 1024 * 32;
   for (let off = 0; off < total; off += step) {
@@ -159,6 +162,15 @@ export async function exportOffline(o) {
     if (ts >= maxAudioUs + frameDurUs) break; // don't run past the video
     muxer.addAudioChunkRaw(au.frames[i], 'key', Math.max(0, Math.round(ts)), Math.round(frameDurUs),
       i === 0 ? { decoderConfig: { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: channels, description: au.description } } : undefined);
+  }
+
+  // pass 12b: never ship a silent file. Require real audio chunks covering the video, and non-silent source.
+  {
+    const expected = Math.floor((endSample - startSample) / 1024);
+    let peak = 0;
+    for (let c = 0; c < channels && peak < 1e-4; c++) { const d = buffer.getChannelData(Math.min(c, buffer.numberOfChannels - 1)); for (let i = startSample; i < endSample; i += 64) { const v = Math.abs(d[i]); if (v > peak) peak = v; } }
+    if (!au.frames.length || au.frames.length < expected * 0.9) throw new Error('audio encode produced ' + au.frames.length + '/' + expected + ' AAC frames');
+    if (peak > 1e-4 && !au.frames.some(f => f.length > 16)) throw new Error('audio encode produced only empty frames');
   }
 
   // video: render at the live canvas size (same pixels as live playback) and scale into the export
