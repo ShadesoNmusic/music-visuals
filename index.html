@@ -545,10 +545,18 @@ async function startOfflineExport(fromStart){
   if (!offlineSupported) return startRecording(fromStart, true);
   if (recording || offlineBusy) return;
   pause();
-  const startAt = fromStart ? 0 : position();
+  // Test-only: ?exportTest=WxH,startSec,durSec (no effect without the param)
+  const tp = new URLSearchParams(location.search).get('exportTest');
+  let testRange = null;
+  if (tp) {
+    const m = /^(\d+)x(\d+),([\d.]+),([\d.]+)$/.exec(tp);
+    if (m) { window.__exportTestSize = [+m[1], +m[2]]; testRange = [+m[3], +m[3] + +m[4]]; }
+  }
+  const startAt = testRange ? testRange[0] : (fromStart ? 0 : position());
   if (fromStart) offset = 0;
   let endAt = duration;
   if (typeof window.__exportEnd === 'number' && window.__exportEnd > startAt) endAt = Math.min(duration, window.__exportEnd);
+  if (testRange) endAt = Math.min(duration, testRange[1]);
   offlineBusy = true; offlineCancel = false; recording = true;
   $('dlshare').classList.remove('on');
   setRecordingUi(true);

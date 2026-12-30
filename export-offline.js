@@ -125,7 +125,14 @@ export async function exportOffline(o) {
   const t0 = performance.now();
   const support = await probeOfflineSupport();
   if (!support.videoEncoder || !support.h264) throw new Error('offline export unsupported');
-  const { width: W, height: H, bitrate, codec } = support.h264;
+  let { width: W, height: H, bitrate, codec } = support.h264;
+  // Test-only override (window.__exportTestSize = [w, h]); unset in normal use.
+  const ts = (typeof window !== 'undefined') ? window.__exportTestSize : null;
+  if (Array.isArray(ts) && ts[0] > 0 && ts[1] > 0) {
+    W = ts[0] | 0; H = ts[1] | 0;
+    bitrate = Math.round(V_BITRATE_1080 * (W * H) / (1080 * 1920));
+    codec = 'avc1.640028';
+  }
   const sr = buffer.sampleRate;
   const channels = Math.min(2, Math.max(1, buffer.numberOfChannels));
   const startFrame = Math.round(start * EXPORT_FPS);
