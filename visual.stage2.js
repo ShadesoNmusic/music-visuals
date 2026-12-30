@@ -2007,78 +2007,107 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 // ---- pass 14: analytic log-polar helix families (23 neon helix, 24 chrome helix) ----
 float h14Hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
 vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
+  // pass 14b: tubeP is relative to the tunnel vanishing point, so the spiral centre stays on it
   float r = length(tubeP);
   float lr = log(max(r, 1e-3));
   float ang = atan(tubeP.y, tubeP.x);
   float travel = gChromeTravel;
-  // twist phase follows the integrated musical speed (continuous, deterministic)
-  float ph = ang + 2.35 * lr - 0.62 * travel;
-  float arms = chromeHelix > 0.5 ? 5.0 : 6.0;
-  float u = ph * arms / TAU;
-  float id = floor(u + 0.5);
-  float d = (u - id) * (TAU / arms);          // angular distance to nearest arm, in radians
   float px = 1.0 / res.y;
-  float aa = max(px / max(r, 0.02), 0.002);    // angular pixel size
+  float aa = max(px / max(r, 0.02), 0.0012);
 
   vec3 hits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
-  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);   // sub band + fast kick light (75 ms decay)
+  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);
   float mids = clamp(uBsA.z, 0.0, 1.0);
   float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
-
-  float width = (chromeHelix > 0.5 ? 0.26 : 0.085) * (1.0 + 0.55 * bass);
-  float rib = 1.0 - smoothstep(width - aa * 1.5, width + aa * 1.5, abs(d));
-  float core = 1.0 - smoothstep(0.0, width * 0.45, abs(d));
-  float glow = exp(-abs(d) / (width * 2.2));
-
-  // dark centre stays sharp
-  float centre = smoothstep(0.035, 0.11, r);
-  float outer = smoothstep(0.10, 0.55, r);
+  float centre = smoothstep(0.022, 0.08, r);
 
   vec3 col;
   if (chromeHelix < 0.5) {
-    // NEON HELIX: blue, pink, gold ribbons
-    float k = mod(id, 3.0);
-    vec3 c = k < 0.5 ? vec3(0.10, 0.55, 1.00) : (k < 1.5 ? vec3(1.00, 0.16, 0.62) : vec3(1.00, 0.70, 0.16));
-    // mids shift hue slightly
-    { const vec3 kk = vec3(0.5773503); float a = (mids - 0.5) * 0.7; float cs = cos(a), sn = sin(a);
+    // ---- NEON HELIX: colour groups of thin glowing filaments on dark navy ----
+    float ph = ang + 2.15 * lr - 0.62 * travel;
+    float G = 6.0;
+    float cell = TAU / G;
+    float x = ph / cell;
+    float gid = floor(x + 0.5);
+    float dx = (x - gid) * cell;
+    float spacing = 0.046;
+    float fi = clamp(floor(dx / spacing + 0.5), -2.0, 2.0);
+    float d = dx - fi * spacing;
+    float wpx = aa * 0.7;
+    float w = 0.0024 * (1.0 + 0.35 * bass) + wpx;
+    float ad = abs(d);
+    float core = 1.0 - smoothstep(w * 0.35, w + wpx * 0.8, ad);
+    float glow = exp(-ad / 0.016);
+    float k = mod(gid, 3.0);
+    vec3 c = k < 0.5 ? vec3(0.10, 0.55, 1.00) : (k < 1.5 ? vec3(1.00, 0.15, 0.62) : vec3(1.00, 0.70, 0.14));
+    { const vec3 kk = vec3(0.5773503); float h = (mids - 0.5) * 0.7; float cs = cos(h), sn = sin(h);
       c = max(c * cs + cross(kk, c) * sn + kk * dot(kk, c) * (1.0 - cs), 0.0); }
-    float bright = 0.75 + 0.85 * bass;
-    col = c * (glow * 0.55 + rib * 0.85) * bright;
-    col += mix(c, vec3(1.0), 0.55) * core * rib * 0.9 * bright;
-    // sparkle dust along ribbons
-    vec2 cell = floor(vec2(u * 26.0, lr * 34.0 - travel * 2.0));
-    float sp = h14Hash(cell);
-    float tw = 0.5 + 0.5 * sin(t * 9.0 + sp * 40.0);
-    float dust = step(0.72, sp) * tw * exp(-abs(d) / (width * 5.0));
-    col += vec3(1.0, 0.92, 0.80) * dust * (0.35 + 1.3 * highs);
-    // spectrum-bar spikes on outer ribbons
-    float along = lr * 9.0 - travel * 1.2;
+    float bright = 3.1 + 1.2 * bass;
+    col = vec3(0.008, 0.012, 0.038);
+    col += c * glow * 0.95 * bright;
+    col += c * core * 1.05 * bright;
+    col += mix(c, vec3(1.0), 0.8) * core * (1.0 - smoothstep(0.0, w * 0.5, ad)) * 0.9 * bright;
+
+    float grpHalf = 2.0 * spacing + 0.012;
+    float near = 1.0 - smoothstep(grpHalf, grpHalf + 0.07, abs(dx));
+    vec2 sc = vec2(ang * max(r, 0.04), lr) * vec2(280.0, 190.0) + vec2(travel * 3.0, -travel * 9.0);
+    vec2 sid = floor(sc);
+    float sp = h14Hash(sid);
+    vec2 sf = fract(sc) - 0.5;
+    float dot_ = 1.0 - smoothstep(0.03, 0.16, length(sf));
+    float tw = 0.35 + 0.65 * sin(t * 8.0 + sp * 60.0);
+    float dust = step(0.76, sp) * dot_ * tw * (0.25 + 0.75 * near);
+    col += mix(c, vec3(1.0), 0.45) * dust * (1.8 + 2.0 * highs);
+
+    float grpOuter = 2.0 * spacing;
+    float outside = step(grpOuter, abs(dx));
+    float along = ph * 42.0;
+    float barId = floor(along);
     float bar = abs(fract(along) - 0.5) * 2.0;
-    float bh = h14Hash(vec2(floor(along), id + 17.0));
-    float spikeLen = (0.16 + 0.55 * highs) * (0.45 + 0.55 * bh);
-    float side = abs(d) - width;
-    float spike = step(0.0, side) * (1.0 - smoothstep(spikeLen * 0.6, spikeLen, side)) * (1.0 - smoothstep(0.22, 0.5, bar));
-    col += mix(c, vec3(1.0), 0.25) * spike * outer * (1.1 + 1.4 * highs);
+    float bh = h14Hash(vec2(barId, floor(gid) * 7.0 + 31.0));
+    float spikeLen = (0.045 + 0.13 * highs) * (0.30 + 0.70 * bh);
+    float distOut = max(abs(dx) - grpOuter, 0.0) * r;
+    float spike = outside * (1.0 - smoothstep(spikeLen * 0.35, spikeLen, distOut)) * (1.0 - smoothstep(0.10, 0.28, bar));
+    spike *= smoothstep(0.16, 0.30, r);
+    col += mix(c, vec3(1.0), 0.25) * spike * (2.1 + 1.6 * highs);
     col *= centre;
-    col += vec3(0.25, 0.10, 0.35) * 0.05 * (1.0 - centre);
   } else {
-    // CHROME HELIX: glossy liquid-chrome streaks
-    float streak = 0.5 + 0.5 * sin(lr * 7.0 - travel * 1.6 + id * 1.7);
-    float streak2 = 0.5 + 0.5 * sin(lr * 17.0 - travel * 3.1 + d * 9.0);
-    float prof = clamp(d / max(width, 1e-3), -1.0, 1.0);
-    // mids sweep the highlight across the ribbon profile
-    float hlPos = (mids - 0.5) * 1.2;
-    float spec = exp(-pow((prof - hlPos) * 2.6, 2.0));
-    float spec2 = exp(-pow((prof + hlPos * 0.6 + 0.55) * 4.0, 2.0));
-    float brush = 0.5 + 0.5 * sin(d * 70.0 + lr * 3.0);
-    float metal = rib * (0.06 + 0.42 * streak * streak + 0.18 * streak2 + 0.16 * brush);
-    float v = metal + rib * (1.25 * spec + 0.55 * spec2) * (0.7 + 0.6 * bass);
-    v += glow * 0.10;
-    v *= 0.85 + 0.6 * bass;
-    // fine sparkle glints
-    vec2 cell = floor(vec2(u * 30.0, lr * 40.0 - travel * 2.0));
-    float sp = h14Hash(cell);
-    v += step(0.90, sp) * rib * (0.3 + 0.9 * highs);
+    // ---- CHROME HELIX: glossy liquid-chrome streaks of varying width on black ----
+    float warp = 0.62 * sin(ang * 2.0 + lr * 1.5 - travel * 0.35) + 0.30 * sin(lr * 2.8 + ang - travel * 0.22);
+    float ph = ang + 2.05 * lr - 0.62 * travel + warp;
+    float arms = 4.0;
+    float cell = TAU / arms;
+    float x = ph / cell;
+    float id = floor(x + 0.5);
+    float d = (x - id) * cell;
+    float wv = 0.5 + 0.5 * sin(lr * 1.8 - ang + id * 2.1 - travel * 0.4);
+    float wv2 = 0.5 + 0.5 * sin(lr * 3.9 + ang * 2.0 + id * 1.3);
+    float hw = (0.09 + 0.22 * wv * wv + 0.07 * wv2) * (1.0 + 0.25 * bass);
+    float q = d / max(hw, 1e-3);
+    float inS = 1.0 - smoothstep(1.0 - aa / hw * 1.6, 1.0 + aa / hw * 1.6, abs(q));
+    float qc = clamp(q, -1.0, 1.0);
+    float nz = sqrt(max(1.0 - qc * qc, 0.0));
+    vec3 n = normalize(vec3(qc, 0.0, nz));
+    float la = -0.25 + (mids - 0.5) * 1.8;
+    vec3 L = normalize(vec3(sin(la), 0.12, cos(la)));
+    vec3 Hv = normalize(L + vec3(0.0, 0.0, 1.0));
+    float ndh = max(dot(n, Hv), 0.0);
+    float spec = pow(ndh, 70.0);
+    float spec2 = pow(ndh, 18.0);
+    float diff = max(dot(n, L), 0.0);
+    float edge = pow(nz, 0.65);                 // 1 at tube crown, 0 at the silhouette
+    float brush = 0.5 + 0.5 * sin(qc * 28.0 + lr * 26.0 + id * 2.0);
+    float brush2 = 0.5 + 0.5 * sin(qc * 9.0 - lr * 11.0 + id);
+    float env = 0.75 + 0.25 * sin(lr * 2.2 + id * 1.6 - travel * 0.6);
+    // dark shoulders, mid-grey body, narrow white specular
+    float streak = pow(0.5 + 0.5 * sin(lr * 34.0 + qc * 3.0 + id * 4.0), 3.0);
+    float v = 0.015 + 0.16 * diff * edge + 0.14 * brush * edge + 0.06 * brush2 * edge + 0.42 * streak * edge;
+    v *= mix(0.02, 1.0, pow(edge, 1.4));
+    v += 6.5 * spec;
+    v += 0.45 * spec2 * edge;
+    v *= env * (1.05 + 0.35 * bass);
+    float fil = exp(-pow((abs(q) - 1.38) * 18.0, 2.0)) * step(0.35, h14Hash(vec2(id, 5.0)));
+    v = v * inS + fil * 0.85;
     v *= centre;
     col = vec3(v) * vec3(0.97, 0.985, 1.0);
   }
