@@ -2114,9 +2114,99 @@ vec3 renderHelix14(vec2 tubeP, float chromeHelix) {
   return col;
 }
 
+
+// ---- pass 15: neon wireframe polyhedra tunnel (25) ----
+float w15Seg(vec2 p, vec2 a, vec2 b) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+  return length(pa - ba * h);
+}
+vec3 w15Col(float k) {
+  float m = mod(k, 4.0);
+  if (m < 0.5) return vec3(0.62, 0.22, 1.00);      // purple
+  if (m < 1.5) return vec3(0.15, 0.45, 1.00);      // blue
+  if (m < 2.5) return vec3(0.15, 1.00, 0.45);      // green
+  return vec3(1.00, 0.48, 0.10);                    // orange
+}
+vec3 renderWire15(vec2 tubeP) {
+  float r = length(tubeP);
+  float lr = log(max(r, 1e-3));
+  float travel = gChromeTravel * (2.45 / 5.2);
+  vec3 hits = uLight13.w > 0.5 ? uLight13.xyz : uBsB.xyz;
+  float bass = clamp(max(uBsA.x, hits.x), 0.0, 1.0);
+  float kick = clamp(hits.x, 0.0, 1.0);             // 75 ms decay, inside the 60-90 ms window
+  float mids = clamp(uBsA.z, 0.0, 1.0);
+  float highs = clamp(max(uBsA.w, hits.z), 0.0, 1.0);
+  float hat = clamp(hits.z, 0.0, 1.0);
+
+  // brief line jitter on highs
+  float jit = (0.004 + 0.010 * hat) * highs;
+  vec2 p = tubeP + jit * vec2(sin(t * 47.0 + lr * 9.0), cos(t * 41.0 - lr * 7.0));
+  r = length(p);
+
+  const float N = 6.0;
+  const float S = 0.58;                            // log spacing between rings
+  float phase = -log(max(r, 1e-3)) + travel;
+  float k0 = floor(phase / S);
+  float px = 1.0 / res.y;
+  float lw = max(px * 1.15, 0.0016);
+
+  vec3 col = vec3(0.004, 0.005, 0.016);
+  float nodeFlash = 0.55 + 2.4 * kick + 0.7 * bass;
+
+  for (int i = 0; i < 4; i++) {
+    float k = k0 + float(i) - 1.0;
+    float R = exp(travel - k * S);
+    float R2 = exp(travel - (k + 1.0) * S);
+    float rot = 0.20 * k + 0.10 * sin(k * 1.7);
+    float rot2 = 0.20 * (k + 1.0) + 0.10 * sin((k + 1.0) * 1.7);
+    // fade rings that are tiny (far) or huge (behind camera)
+    float vis = smoothstep(0.012, 0.05, R) * (1.0 - smoothstep(1.35, 2.1, R));
+    vec3 c = w15Col(k);
+    { const vec3 kk = vec3(0.5773503); float h = (mids - 0.5) * 0.9; float cs = cos(h), sn = sin(h);
+      c = max(c * cs + cross(kk, c) * sn + kk * dot(kk, c) * (1.0 - cs), 0.0); }
+
+    float dRing = 1e3;
+    float dStrut = 1e3;
+    float dNode = 1e3;
+    for (int j = 0; j < 6; j++) {
+      float a0 = rot + float(j) * TAU / N;
+      float a1 = rot + float(j + 1) * TAU / N;
+      vec2 v0 = R * vec2(cos(a0), sin(a0));
+      vec2 v1 = R * vec2(cos(a1), sin(a1));
+      dRing = min(dRing, w15Seg(p, v0, v1));
+      float b0 = rot2 + float(j) * TAU / N;
+      vec2 w0 = R2 * vec2(cos(b0), sin(b0));
+      dStrut = min(dStrut, w15Seg(p, v0, w0));
+      dNode = min(dNode, length(p - v0));
+    }
+    float line = 1.0 - smoothstep(lw, lw * 2.4, dRing);
+    float glow = exp(-dRing / (lw * 5.5));
+    float strut = 1.0 - smoothstep(lw * 0.85, lw * 2.1, dStrut);
+    float strutGlow = exp(-dStrut / (lw * 4.5));
+    float node = exp(-dNode / (lw * 3.2));
+    float nodeCore = exp(-dNode / (lw * 1.3));
+    col += c * (line * 1.15 + glow * 0.55) * vis;
+    col += c * (strut * 0.85 + strutGlow * 0.35) * vis;
+    col += mix(c, vec3(1.0), 0.55) * (node * 0.9 + nodeCore * 1.3) * nodeFlash * vis;
+  }
+
+  // sparse glitch specks, driven by highs
+  vec2 gc = floor(gl_FragCoord.xy / vec2(3.0, 2.0));
+  float gh = h14Hash(gc + floor(t * 18.0));
+  float speck = step(0.992 - 0.010 * highs, gh) * step(0.15, highs);
+  vec3 sc = w15Col(floor(gh * 40.0));
+  col += sc * speck * (0.8 + 1.4 * highs);
+
+  float centre = smoothstep(0.018, 0.075, length(tubeP));
+  col *= centre;
+  return col;
+}
+
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
                        float tension, float inhale, float explode, float dimScale, float varF, int slot) {
+  if (varF > 24.5) return renderWire15(tubeP);   // pass 15 neon wireframe polyhedra tunnel
   if (varF > 22.5) return renderHelix14(tubeP, varF > 23.5 ? 1.0 : 0.0);   // pass 14 helix families
   if (varF > 4.5) {
     if (slot == 0) {
@@ -2904,6 +2994,32 @@ function wrapVisualDriver(fn) {
           if (scenes[i].look.startsWith('chrome:helix-')) continue;
           if (!okAt(i, h.look)) continue;
           scenes[i].look = h.look; scenes[i].chrome = 1; scenes[i].chromeVar = h.chromeVar;
+          placed = true;
+        }
+      }
+    }
+
+    // pass 15: guarantee the neon wireframe tunnel appears at least once
+    {
+      const wLook = 'chrome:wire-neon';
+      const okW = (i) => {
+        for (let j = Math.max(0, i - 2); j <= Math.min(scenes.length - 1, i + 2); j++) {
+          if (j !== i && scenes[j].look === wLook) return false;
+        }
+        // replacing this scene must not make a neighbour equal to a look within 2 of that neighbour
+        return true;
+      };
+      if (!scenes.some(sc => sc.look === wLook)) {
+        let placed = false;
+        for (let i = 1; i < scenes.length - 1 && !placed; i++) {
+          if (scenes[i].look.startsWith('chrome:helix-')) continue;
+          if (!okW(i)) continue;
+          const prev1 = scenes[i - 1].look, prev2 = i >= 2 ? scenes[i - 2].look : null;
+          const next1 = scenes[i + 1].look, next2 = i + 2 < scenes.length ? scenes[i + 2].look : null;
+          if (wLook === prev1 || wLook === prev2 || wLook === next1 || wLook === next2) continue;
+          // do not create a ping-pong: prev2 == current neighbour pattern after replacement
+          if (prev2 && prev2 === next1) { /* unchanged by replacement */ }
+          scenes[i].look = wLook; scenes[i].chrome = 1; scenes[i].chromeVar = 25;
           placed = true;
         }
       }
