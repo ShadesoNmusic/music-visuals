@@ -2336,6 +2336,9 @@ vec3 burningSky(){
     float rSpk = step(0.86, rRnd) * rDot * rOuter * rH * rHole;
     col += vec3(1.0, 0.98, 0.93) * rSpk * 0.45;
     col = max(col, 0.0);
+    // keep white clip <= 1%: soft rolloff of reactive highlights above 0.80
+    float rHi = max(col.r, max(col.g, col.b));
+    if (rHi > 0.80) col *= (0.80 + 0.18 * (1.0 - exp(-(rHi - 0.80) / 0.18))) / rHi;
   }
   // filmic shoulder: no flat clip
   col = col / (1.0 + 0.95*max(col - 0.62, 0.0));
@@ -2493,6 +2496,54 @@ let DRIVER = DEFAULT_DRIVER;
 // Stage 1 analysis is untouched. This wraps the driver and only changes which visual look is shown.
 const REF_LOGR_MIN = 1.33;          // reference chrome min d(log radius)/dt, clip t=20-21.6
 const CHROME_LOG_PER_TRAVEL = 2.45 / 5.2;
+// ---- pass 13: musical speed curve ----
+// multiplier on the existing travel velocity: energy 1x (breakdown) .. ~2.6x (drop), onset density up to +35%,
+// strong-kick surge up to +40% (~150 ms), pre-drop ramp over the last bar; never below 1x (current floor); smoothed ~0.4 s.
+function buildMusicSpeed(fn, plan) {
+  try {
+    const st = (typeof window !== 'undefined') ? window.__stage1 : null;
+    const data = st && st.data; if (!data || !data.frames) return null;
+    const F = data.frames, AFPS = plan.AFPS, N = plan.N;
+    const dfps = data.fps || 30;
+    const at = (arr, t) => { if (!arr) return 0; const x = Math.max(0, Math.min(arr.length - 1, t * dfps)); const i = Math.floor(x), j = Math.min(arr.length - 1, i + 1); return arr[i] + (arr[j] - arr[i]) * (x - i); };
+    const bar = 4 * (data.beatPeriod || 0.4);
+    const kicks = data.kicks || [], hats = data.hats || [];
+    const dens = new Float64Array(N);
+    for (let i = 0; i < N; i++) { const t = i / AFPS; let c = 0; for (const k of kicks) if (k > t - bar && k <= t) c++; for (const h of hats) if (h > t - bar && h <= t) c += 0.5; dens[i] = c; }
+    const ds = Array.from(dens).sort((a, b) => a - b); const dRef = Math.max(1, ds[Math.floor(ds.length * 0.9)]);
+    const drops = (data.sections || []).filter(s => s.label === 'drop').map(s => (s.start != null ? s.start : s.t0 != null ? s.t0 : s.f0 / dfps));
+    const raw = new Float64Array(N), base = new Float64Array(N), travel0 = new Float64Array(N), chrome0 = new Float64Array(N);
+    for (let i = 0; i < N; i++) {
+      const t = i / AFPS, b = fn(t).bs || {};
+      travel0[i] = b.travel || 0; chrome0[i] = plan.chromeDepth[Math.max(0, Math.min(plan.N - 1, Math.round(t * AFPS)))];
+      const E = at(F.sectionEnergy, t);
+      const e = Math.max(0, Math.min(1, (E - 0.15) / 0.6)), es = e * e * (3 - 2 * e);
+      let m = 1.0 + 1.6 * es;
+      m *= 1.0 + 0.35 * Math.max(0, Math.min(1, dens[i] / dRef));
+      const k = b.kick || 0;
+      m *= 1.0 + 0.40 * Math.max(0, Math.min(1, (k - 0.35) / 0.5));
+      for (const d of drops) if (t >= d - bar && t < d) { const u = (t - (d - bar)) / bar; m *= 1.0 + 0.6 * u * u * (3 - 2 * u); }
+      raw[i] = m; base[i] = 1.0 + 1.6 * es;
+    }
+    // smooth ~0.4 s (zero-phase: forward + backward one-pole)
+    const a = 1 - Math.exp(-1 / (0.22 * AFPS));
+    const sm = Float64Array.from(raw);
+    for (let i = 1; i < N; i++) sm[i] = sm[i - 1] + (sm[i] - sm[i - 1]) * a;
+    for (let i = N - 2; i >= 0; i--) sm[i] = sm[i + 1] + (sm[i] - sm[i + 1]) * a;
+    const mult = new Float64Array(N); for (let i = 0; i < N; i++) mult[i] = Math.max(1, sm[i]);
+    const travel = new Float64Array(N), chrome = new Float64Array(N);
+    travel[0] = travel0[0]; chrome[0] = chrome0[0];
+    for (let i = 1; i < N; i++) {
+      const mm = 0.5 * (mult[i] + mult[i - 1]);
+      travel[i] = travel[i - 1] + Math.max(0, travel0[i] - travel0[i - 1]) * mm;
+      chrome[i] = chrome[i - 1] + Math.max(0, chrome0[i] - chrome0[i - 1]) * mm;
+    }
+    const out = { N, AFPS, mult, travel, chrome, travel0, chrome0, drops };
+    if (typeof window !== 'undefined') window.__musicSpeed = { t: Array.from({ length: N }, (_, i) => i / AFPS), mult: Array.from(mult), drops, base: Array.from(base) };
+    return out;
+  } catch (e) { console.warn('music speed failed', e); return null; }
+}
+
 function wrapVisualDriver(fn) {
   if (!fn || fn.__pass9) return fn;
   const REF_LOGR_MIN = 0.72;
@@ -2768,6 +2819,14 @@ function wrapVisualDriver(fn) {
     }
     const ci = Math.max(0, Math.min(plan.N - 1, Math.round(t * plan.AFPS)));
     bs.chromeTravel = plan.chromeDepth[ci];
+
+    // ---- pass 13: musical travel speed (precomputed multiplier, integrated so position is continuous and deterministic) ----
+    if (!plan.spd) plan.spd = buildMusicSpeed(fn, plan);
+    if (plan.spd) {
+      const S = plan.spd, x = Math.max(0, Math.min(S.N - 1, t * S.AFPS)), i0 = Math.floor(x), i1 = Math.min(S.N - 1, i0 + 1), fr = x - i0;
+      bs.travel = S.travel[i0] + (S.travel[i1] - S.travel[i0]) * fr;
+      bs.chromeTravel = S.chrome[i0] + (S.chrome[i1] - S.chrome[i0]) * fr;
+    }
 
     let active = null;
     for (const p of plan.portals) {
