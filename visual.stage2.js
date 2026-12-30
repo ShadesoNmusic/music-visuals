@@ -29,7 +29,9 @@ uniform vec4 uBsP0;    /* stage 2g2: aperture (active, radius, dimIn, nextTensio
 uniform vec4 uBsP1;    /* stage 2g2: rim colour (r,g,b) and next wIO */
 uniform vec4 uBsP2;    /* stage 2g2: next scene weights (wV, wB, wD, wK) */
 uniform vec4 uBsP3;    /* stage 2g2: next drop palette weights (p0, p1, p2, p3) */
-uniform vec4 uBsM;     /* stage 3a: (chrome, nextChrome, gateU, chromeTravel) */
+uniform vec4 uBsM;
+uniform vec4 uYt0P0, uYt0P1, uYt0C0, uYt0C1, uYt0C2, uYt0C3, uYt0C4;
+uniform vec4 uYt1P0, uYt1P1, uYt1C0, uYt1C1, uYt1C2, uYt1C3, uYt1C4;     /* stage 3a: (chrome, nextChrome, gateU, chromeTravel) */
 uniform vec4 uBsN;     /* stage 3a pass 7: (chromeVar, nextChromeVar, lookStyle, nextStyle) */
 float gTravel = 0.;
 float gChromeTravel = 0.;   // pass 5: chrome-only travel, floored at the reference speed
@@ -1508,353 +1510,310 @@ vec3 renderChromeBlocks(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 sc
 // ---- Stage 3a pass 9: Three YT-inspired chrome-tube looks (A=5, B=6, C=7) + 1.667R dots layer ----
 vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                   float bendL, float bendMag, vec2 bendDir,
-                  float tension, float inhale, float explode, float dimScale, float varF) {
-  int vIdx = int(floor(varF + 0.5));
-  float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z, barPos = uBsB.w;
-  float downbeat = uBsE.z;
-  float swap = clamp(uBsF.z, 0.0, 1.0);
+                  float tension, float inhale, float explode, float dimScale,
+                  vec4 p0, vec4 p1, vec4 c0, vec4 c1, vec4 c2, vec4 c3, vec4 c4) {
+  float sub = uBsA.x, mid = uBsA.z, high = uBsA.w;
+  float kick = uBsB.x, snare = uBsB.y, hat = uBsB.z;
   float rp = length(tubeP);
-  float px = 1.0 / res.y;
-  float travelLog = gChromeTravel * (2.45 / 5.2);
-  vec3 col = vec3(0.002, 0.0025, 0.004);
-  vec3 dotTint = vec3(1.0);
-  float gapMask = 1.0;
+  float rNorm = rp / max(shortSide, 1e-4);
+  float travelLog = uBsM.w * 0.85;
+  float zTube = lzE + travelLog;
+  float ang = atan(tubeP.y, tubeP.x);
+  int fam = int(c0.w + 0.5);
 
-  if (vIdx == 5) {
-    // ---- Look A (YT 2:14:35): Kaleidoscope-mirrored black tunnel, red neon rays, 3-beat dot/ring/arc cycle ----
-    float ta = atan(uvBase.y, uvBase.x);
-    float secA = TAU / 8.0;
-    float aM = abs(mod(ta + TAU, secA) - 0.5 * secA) / (0.5 * secA); // [0,1] mirrored in 8 sectors
-    float zA = lzE + travelLog;
+  vec3 col = vec3(0.0);
 
-    // Dark metallic ribbed tube base so edges read cleanly
-    float rib = smoothstep(0.06, 0.0, abs(fract(aM * 4.0) - 0.5));
-    float seam = smoothstep(0.08, 0.0, abs(fract(zA * 3.0) - 0.5));
-    col += vec3(0.045, 0.012, 0.016) * (rib * 0.7 + seam * 0.5 + 0.30);
+  // Depth fog + crisp dark center pinhole
+  float depthAtten = 0.24 + 0.76 * smoothstep(0.075, 0.36, rNorm);
+  float pinR = 0.042 * shortSide;
+  float pin = smoothstep(pinR * 0.50, pinR, rp);
 
-    // Long thin red neon rays shooting outward along mirrored spokes
-    float dRay1 = abs(aM - 0.22);
-    float dRay2 = abs(aM - 0.72);
-    float rayW = 0.020 + 0.018 * smoothstep(2.0, 0.4, lzE);
-    float r1 = exp(-((dRay1 / rayW)*(dRay1 / rayW)));
-    float r2 = exp(-((dRay2 / (rayW * 1.15))*(dRay2 / (rayW * 1.15))));
-    float rayPulse = 0.55 + 0.45 * sin(zA * 5.0 - aM * 3.0);
-    float raySeg = smoothstep(0.10, 0.45, fract(zA * 0.55 + 0.25));
-    float rayMask = max(r1 * (0.65 + 0.35 * raySeg), r2 * 0.75 * rayPulse);
-    vec3 neonRed = vec3(1.00, 0.05, 0.08);
-    vec3 hotPink = vec3(1.00, 0.62, 0.70);
-    col += mix(neonRed, hotPink, smoothstep(0.65, 0.98, rayMask)) * rayMask * (1.05 + 0.55 * kick) * mix(1.15, 0.88, swap);
+  vec3 V = normalize(vec3(-tubeP, max(0.32 * shortSide, rp * 0.42)));
+  vec3 L1 = vec3(0.4508, 0.6763, 0.5826);
+  vec3 L2 = vec3(-0.6255, -0.4692, 0.6255);
+  vec3 H1 = normalize(L1 + V);
+  vec3 H2 = normalize(L2 + V);
 
-    // 3-beat cycle at fixed tube depths rushing outward: 0 = white dot ring, 1 = thin red ticked ring, 2 = thick red arc blocks
-    float wCoord = zA * 0.82 + floor(barPos) * 0.0;
-    float wid = floor(wCoord);
-    float wf = fract(wCoord);
-    float phase = mod(wid, 3.0);
-    float dRing = abs(wf - 0.5);
-    if (phase < 0.5) {
-      // Beat 1: burst ring of bright white-pink dots around the centre
-      float dAng = fract(aM * 2.0) - 0.5;
-      float dotR = length(vec2(dAng * 1.35, (wf - 0.5) * 4.2));
-      float dCore = 1.0 - smoothstep(0.10, 0.24, dotR);
-      float dGlow = exp(-dotR * dotR * 6.5);
-      // Pass 10b: metallic beads - sphere normal, specular, bevel rim, dark lower edge (thickness), dark-to-bright gradient
-      vec2 dq = vec2(dAng * 1.35, (wf - 0.5) * 4.2);
-      // pass 10c: bead shading only where the bead is drawn (dotR < 0.27); outside, bead = 0 so these terms are unused
-      float diff = 0.0, specB = 0.0, nz = 0.0;
-      vec2 nxy = vec2(0.0);
-      if (dotR < 0.30) {
-        float rr = clamp(dotR / 0.24, 0.0, 1.0);
-        nxy = dq / max(dotR, 1e-3) * rr;
-        nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
-        vec3 nrm = vec3(nxy, nz);
-        diff = clamp(dot(nrm, vec3(-0.45113, 0.55138, 0.70176)), 0.0, 1.0);
-        specB = pow(clamp(dot(nrm, vec3(-0.35046, 0.45059, 0.82107)), 0.0, 1.0), 18.0);
+  if (fam == 0) {
+    // ---- FAMILY A: Metallic neon kaleidoscope (A0..A5, pure uniform-driven) ----
+    float nFold = p0.x, rayW = p0.y, arcStep = p0.z, arcSeg = p0.w;
+    float arcSpd = p1.x, arcDuty = p1.y, burstRate = p1.z, dotRad = p1.w;
+    vec3 hiCol = c0.xyz, loCol = c1.xyz, glowCol = c2.xyz, rimCol = c3.xyz, darkTint = c4.xyz;
+
+    float sector = TAU / nFold;
+    float aMod = mod(ang + TAU * 4.0 + uBsC.z * 0.10, sector);
+    float aMir = abs(aMod - sector * 0.5);
+    float uAng = aMir / (sector * 0.5);
+
+    float zA = lzE + travelLog * 0.92;
+    float rLog = log(max(rNorm, 0.025));
+
+    float segPos = uAng / max(rayW, 0.01);
+    float rayCore = exp(-segPos * segPos);
+    float rayGlow = exp(-0.18 * segPos * segPos);
+
+    float zRing = zA * 3.80;
+    float ringId = floor(zRing);
+    float ringF = fract(zRing);
+    float ringHash = h21(vec2(ringId * 1.9, floor(aMod * 8.0) + 1.0));
+    float ringPulse = smoothstep(0.08, 0.45, ringF) * smoothstep(0.95, 0.55, ringF);
+
+    float rayLit = rayCore * (0.42 + 0.58 * smoothstep(0.18, 0.85, ringHash)) * (0.68 + 0.32 * ringPulse);
+    float rayBevel = smoothstep(0.04, 0.24, uAng) * smoothstep(0.46, 0.22, uAng);
+    vec3 Nr = normalize(vec3(cos(ang) * 0.28 + sin(ang) * (uAng - 0.16) * 2.4,
+                             sin(ang) * 0.28 - cos(ang) * (uAng - 0.16) * 2.4,
+                             0.78 + 0.22 * rayCore));
+    float rSpec = pow(max(dot(Nr, H1), 0.0), 42.0) * 1.10 + pow(max(dot(Nr, H2), 0.0), 22.0) * 0.45;
+    float rFres = 1.0 - max(dot(Nr, V), 0.0); rFres = rFres * rFres; rFres *= rFres;
+    vec3 rayCol = mix(loCol, hiCol, rayCore) * (0.42 + 0.88 * rayLit) * (0.85 + 0.35 * kick);
+    rayCol += mix(hiCol, rimCol, 0.65) * rSpec * (0.35 + 0.65 * rayCore) * depthAtten;
+    rayCol += loCol * rayBevel * rFres * 0.42;
+
+    float arcR = rLog * arcStep - travelLog * arcSpd;
+    float arcId = floor(arcR);
+    float arcF = fract(arcR);
+    float arcMask = smoothstep(0.14, 0.30, arcF) * smoothstep(0.84, 0.62, arcF);
+    float arcCore = 0.0, arcAngMask = 0.0;
+    vec3 arcMetCol = vec3(0.0);
+    if (arcMask > 0.001) {
+      float arcH = h21(vec2(arcId * 3.17, 17.3 + nFold));
+      arcAngMask = smoothstep(arcDuty, arcDuty + 0.12, uAng) * smoothstep(0.95, 0.78, uAng);
+      if (arcSeg > 1.5) {
+        float sg = fract(uAng * arcSeg);
+        arcAngMask *= smoothstep(0.06, 0.18, sg) * smoothstep(0.94, 0.82, sg);
       }
-      float bead = 1.0 - smoothstep(0.20, 0.27, dotR);
-      float bevelB = smoothstep(0.13, 0.20, dotR) * bead;                 // raised rim
-      float thickB = bevelB * clamp(0.5 + 0.5 * (nxy.y) * -1.0, 0.0, 1.0); // lower side face darker
-      float grad = 0.08 + 0.92 * diff;                                     // dark-to-bright across the bead
-      vec3 base = mix(vec3(0.30, 0.02, 0.05), vec3(0.95, 0.62, 0.68), dCore);
-      vec3 metalB = base * grad * (0.55 + 0.75 * nz);
-      metalB *= 1.0 - 0.70 * thickB;
-      metalB += vec3(1.00, 0.55, 0.58) * bevelB * (0.35 + 0.65 * diff) * 0.9;
-      metalB += vec3(1.00, 0.98, 0.99) * specB * 2.6;
-      float amp = (0.90 + 0.55 * kick + 0.35 * snare) * mix(0.90, 1.25, swap);
-      col += metalB * bead * 1.75 * amp;
-      col += mix(vec3(1.00, 0.22, 0.30), vec3(1.00, 0.94, 0.96), dCore) * dGlow * (1.0 - bead) * 0.95 * amp;
-      gapMask *= 1.0 - 0.6 * dCore;
-    } else if (phase < 1.5) {
-      // Beat 2: thin red concentric ring with radial tick marks
-      float ringCore = exp(-((dRing / 0.032)*(dRing / 0.032)));
-      float tickAng = smoothstep(0.16, 0.04, abs(fract(aM * 4.0) - 0.5));
-      float tickRad = smoothstep(0.16, 0.03, dRing);
-      float ticks = tickAng * tickRad;
-      // Pass 10b: metallic ticked ring - bevelled band edges, specular line, dark side face, gradient across the band
-      float sgnT = (wf - 0.5) < 0.0 ? -1.0 : 1.0;
-      float band = 1.0 - smoothstep(0.030, 0.060, dRing);
-      float uT = clamp((wf - 0.5) / 0.060, -1.0, 1.0);          // -1..1 across the band
-      float bevT = smoothstep(0.028, 0.052, dRing) * band;       // bevel at band edges
-      float sideT = bevT * step(sgnT, 0.0);                      // far edge = dark thickness
-      float litT = bevT * step(0.0, sgnT);                       // near edge = bright lip
-      float specT = pow(max(0.0, 1.0 - abs(uT + 0.25) * 2.2), 8.0) * band;
-      float gradT = 0.10 + 0.90 * clamp(0.5 + 0.5 * uT, 0.0, 1.0);
-      float tickBev = smoothstep(0.10, 0.16, abs(fract(aM * 4.0) - 0.5)) * ticks; // tick side edges
-      vec3 metalT = neonRed * gradT * (0.75 + 0.6 * ringCore);
-      metalT *= 1.0 - 0.90 * sideT;
-      metalT += vec3(1.00, 0.78, 0.76) * (specT * 2.0 + litT * 1.4);
-      metalT += hotPink * ringCore * 0.25;
-      float tickShade = 0.45 + 0.55 * clamp(0.5 + (wf - 0.5) * 8.0, 0.0, 1.0);
-      vec3 tickM = neonRed * ticks * tickShade * 1.05;
-      tickM *= 1.0 - 0.55 * tickBev;
-      tickM += vec3(1.00, 0.75, 0.72) * ticks * (1.0 - tickBev) * 0.0;
-      col += (metalT * band * 1.35 + tickM) * (0.90 + 0.45 * kick);
-    } else {
-      // Beat 3: thick segmented red arc blocks sweeping outward to the edges
-      float arcRad = 1.0 - smoothstep(0.13, 0.19, dRing);
-      float arcSeg = smoothstep(0.12, 0.17, abs(fract(aM * 2.0) - 0.5));
-      float arcMask = arcRad * arcSeg;
-      // Pass 10: metallic red arc blocks with bevels, side faces (thickness) and depth falloff
-      float sgnR = (wf - 0.5) < 0.0 ? -1.0 : 1.0;          // -1 / +1 = the two radial edges of the band
-      float eAng = abs(fract(aM * 2.0) - 0.5);             // 0.5 at segment centre, ~0.145 at segment gap
-      float dEdgeR = 0.19 - dRing;                         // distance to radial edge of the block
-      float dEdgeA = eAng - 0.145;                         // distance to angular edge of the segment
-      float bevR = 1.0 - smoothstep(0.0, 0.035, dEdgeR);
-      float bevA = 1.0 - smoothstep(0.0, 0.030, dEdgeA);
-      float bevel = max(bevR, bevA) * arcSeg;
-      float sideInner = bevR * step(sgnR, 0.0);             // far side face (thickness)
-      float sideOuter = bevR * step(0.0, sgnR);             // near lip, catches light
-      float faceU = clamp(dRing / 0.19, 0.0, 1.0);
-      float spec = pow(max(0.0, 1.0 - abs(faceU - 0.42) * 2.6), 6.0);
-      float streak = pow(max(0.0, 1.0 - abs(eAng - 0.36) * 5.0), 3.0);
-      float rimLit = bevel * (0.55 + 0.45 * step(0.0, sgnR)) + sideOuter * 0.6;
-      float depthA = exp(-0.16 * max(lzE - 0.25, 0.0));     // darker red-to-black with depth (kept readable on inner ring)
-      vec3 metalBase = mix(vec3(0.42, 0.015, 0.025), vec3(1.00, 0.10, 0.10), 0.35 + 0.65 * depthA);
-      vec3 metal = metalBase * (0.55 + 0.45 * (1.0 - faceU * 0.5));
-      metal *= 1.0 - 0.88 * sideInner - 0.70 * bevA;        // shaded side faces
-      float gradA = 0.10 + 0.90 * clamp(sgnR * (faceU - 0.15) * 1.2 + 0.45, 0.0, 1.0); // dark-to-bright across the face
-      metal *= gradA;
-      float innerBoost = smoothstep(0.9, 1.8, lzE);          // inner ring: stronger local contrast
-      metal += vec3(1.00, 0.62, 0.58) * spec * (0.75 + 0.45 * streak + 1.6 * innerBoost) * depthA;
-      metal += mix(vec3(1.00, 0.30, 0.30), vec3(1.00, 0.86, 0.84), 0.45) * rimLit * 1.15 * (0.4 + 0.6 * depthA);
-      metal = mix(metal, metal * vec3(0.55, 0.30, 0.32), 1.0 - depthA);
-      col += metal * arcMask * (0.95 + 0.50 * kick) * mix(1.05, 0.92, swap);
-      gapMask *= 1.0 - 0.75 * arcMask;
+      arcCore = arcMask * arcAngMask * smoothstep(0.24, 0.68, arcH);
+      vec3 Na = normalize(vec3(cos(ang) * (arcF - 0.5) * 3.6, sin(ang) * (arcF - 0.5) * 3.6, 0.82));
+      float aSpec = pow(max(dot(Na, H1), 0.0), 38.0) * 1.15 + pow(max(dot(Na, H2), 0.0), 18.0) * 0.40;
+      float aRim = smoothstep(0.18, 0.30, arcF) * smoothstep(0.42, 0.28, arcF)
+                 + smoothstep(0.80, 0.66, arcF) * smoothstep(0.56, 0.68, arcF);
+      arcMetCol = mix(loCol, hiCol, 0.50 + 0.45 * smoothstep(0.32, 0.55, arcF)) * (0.68 + 0.52 * kick)
+                + rimCol * (aSpec * 0.88 + aRim * 0.32);
     }
 
-    // Scattered small red & white sparks streaming outward
-    vec2 spA = vec2(aM * 12.0, zA * 8.5);
-    vec2 idA = floor(spA);
-    float hA = cbHash(idA + vec2(13.7, 29.1));
-    if (hA > 0.76) {
-      vec2 jA = vec2(cbHash(idA + vec2(4.1, 9.2)), cbHash(idA + vec2(8.3, 2.7))) * 0.6 + 0.2;
-      float dsA = length(fract(spA) - jA);
-      float pt = 1.0 - smoothstep(0.05, 0.18, dsA);
-      vec3 spCol = hA > 0.90 ? vec3(1.00, 0.93, 0.95) : vec3(1.00, 0.14, 0.18);
-      col += spCol * pt * (1.15 + 0.50 * hat);
+    float zDot = zA * 5.2;
+    float dotId = floor(zDot);
+    float dotF = fract(zDot) - 0.5;
+    float dotH = h21(vec2(dotId * 7.13, 3.7 + nFold));
+    float dAng = (uAng - (0.34 + 0.44 * dotH));
+    float dDist = length(vec2(dAng * 1.15, dotF * 0.88));
+    float dotMask = smoothstep(dotRad, dotRad * 0.28, dDist) * smoothstep(0.22, 0.62, dotH);
+    vec3 dotMetCol = vec3(0.0);
+    if (dotMask > 0.001) {
+      vec3 Nd = normalize(vec3(dAng * 14.0, dotF * 11.0, sqrt(max(0.08, 1.0 - min(0.92, dDist * dDist * 18.0)))));
+      float dSpec = pow(max(dot(Nd, H1), 0.0), 48.0);
+      dotMetCol = (mix(hiCol, rimCol, 0.42) * (0.65 + 0.55 * max(dot(Nd, L1), 0.0)) + rimCol * dSpec * 1.35) * (0.85 + 0.40 * snare);
     }
 
-    // Crisp hot pink-white pinpoint rim just outside the black centre (keeps inner 3% hole dark!)
-    float pinR_A = 0.036 * shortSide;
-    float rimCore = exp(-(((rp - pinR_A * 1.38) / (0.011 * shortSide))*((rp - pinR_A * 1.38) / (0.011 * shortSide))));
-    col += mix(neonRed, hotPink, 0.72) * rimCore * (0.75 + 0.40 * kick);
-    dotTint = vec3(1.00, 0.45, 0.50);
+    float sparkT = uBsM.w * burstRate + ang * (nFold * 0.125);
+    float sparkRing = smoothstep(0.70, 0.98, sin(rLog * 10.5 - uBsM.w * 2.2))
+                    * smoothstep(0.55, 0.95, sin(sparkT * 5.0));
+    vec3 sparkCol = mix(hiCol, rimCol, 0.72) * sparkRing * (0.32 + 0.68 * hat) * smoothstep(0.18, 0.75, rNorm);
 
-  } else if (vIdx == 6) {
-    // ---- Look B (YT 2:15:21): Octagonal dark panelled tube, magenta speaker-cone discs + cyan-white LED rows, NO rotation, mirrored ----
-    float taB = atan(tubeP.y, tubeP.x);
-    float secB = TAU / 8.0;
-    float octOff = mod(taB + TAU + 0.5 * secB, secB) - 0.5 * secB;  // [-pi/8, pi/8]
-    float octR = rp / max(cos(octOff * 0.65), 0.75);
-    float lzB = log(max(1.0 / max(octR, 1e-4), 1e-3));
-    float zB = lzB + travelLog;
-    float uAng = octOff / (0.5 * secB); // [-1, 1] across each octagonal panel
+    float darkAng = smoothstep(0.12, 0.34, uAng);
+    float flute = 0.5 + 0.5 * sin(uAng * 22.0 + rLog * 5.0);
+    vec3 Nf = normalize(vec3(cos(ang) * 0.32 + sin(ang) * (flute - 0.5) * 0.55,
+                             sin(ang) * 0.32 - cos(ang) * (flute - 0.5) * 0.55, 0.85));
+    float fSpec = pow(max(dot(Nf, H1), 0.0), 26.0) * 0.42 + pow(max(dot(Nf, H2), 0.0), 16.0) * 0.18;
+    vec3 darkMetal = darkTint * (0.45 + 0.38 * flute)
+                   + mix(glowCol, rimCol, 0.30) * fSpec * darkAng * depthAtten;
 
-    // Dark gunmetal octagonal wall panels + metallic bevel frames
-    float pFrame = smoothstep(0.06, 0.0, abs(abs(uAng) - 0.76)) + smoothstep(0.07, 0.0, abs(fract(zB * 3.1) - 0.5));
-    // Pass 10: depth cues. lzE grows toward the centre (far); near = outer edges.
-    float farB = smoothstep(0.10, 2.30, lzE);
-    float fogB = exp(-0.30 * max(lzE - 0.15, 0.0));
-    float nearB = 1.0 - farB;
-    col += (vec3(0.032, 0.022, 0.055) + vec3(0.14, 0.08, 0.24) * pFrame * 0.55) * mix(1.0, 0.30, farB);
-    // soft magenta volumetric haze between the discs and the walls, stronger mid-depth, gone at the core
-    float hazeBand = smoothstep(0.0, 0.9, lzE) * (1.0 - smoothstep(1.6, 3.0, lzE));
-    float hazeMod = 0.70 + 0.30 * sin(zB * 3.1 + uAng * 2.0);
-    float hazeGap = smoothstep(0.55, 0.95, abs(uAng)) * 0.5 + 0.5;
-    col += vec3(0.62, 0.10, 0.70) * (0.30 * hazeBand * hazeMod * hazeGap + 0.07 * nearB);
+    col = darkMetal * darkAng * depthAtten;
+    col += glowCol * rayGlow * 0.34 * depthAtten;
+    col += rayCol * (0.86 * depthAtten);
+    col = mix(col, arcMetCol, arcCore * 0.92 * depthAtten);
+    col += glowCol * arcMask * arcAngMask * 0.20 * depthAtten;
+    col += dotMetCol * dotMask * (0.95 * depthAtten);
+    col += sparkCol * depthAtten;
 
-    // Glowing magenta/purple speaker-cone discs along the centre of each of the 8 facets
-    vec2 discCell = vec2(uAng * 1.35, fract(zB * 2.8) - 0.5);
-    float rDisc = length(vec2(discCell.x, discCell.y * 1.85));
-    // Pass 10: shrink discs toward the centre
-    float dScale = mix(1.0, 0.80, farB);
-    rDisc /= dScale;
-    // recess shadow ring in the wall around each disc (set-in look)
-    float recess = exp(-(((rDisc - 0.80) / 0.07)*((rDisc - 0.80) / 0.07)));
-    col *= 1.0 - 0.55 * recess * (1.0 - 0.5 * farB);
-    // magenta glow bleeding from the disc onto the surrounding wall, depth-faded
-    float discBleed = exp(-(((rDisc - 0.86) / 0.22)*((rDisc - 0.86) / 0.22))) * (1.0 - smoothstep(0.74, 0.84, rDisc));
-    col += vec3(0.70, 0.08, 0.72) * discBleed * 0.38 * fogB * (0.8 + 0.6 * kick);
-    if (rDisc < 0.78) {
-      float outerRing = exp(-(((rDisc - 0.62) / 0.085)*((rDisc - 0.62) / 0.085)));
-      float midRing   = exp(-(((rDisc - 0.38) / 0.070)*((rDisc - 0.38) / 0.070)));
-      float coneFill  = (1.0 - smoothstep(0.15, 0.66, rDisc)) * 0.42;
-      float lensDot   = 1.0 - smoothstep(0.05, 0.14, rDisc);
-      float discPulse = (0.78 + 0.92 * kick) * mix(1.22, 0.85, swap);
-      vec3 magCol = vec3(0.98, 0.10, 0.92);
-      vec3 purpCol = vec3(0.56, 0.12, 1.00);
-      // relief: cone lit from upper-left, shadowed lower-right; rim light on the outer lip
-      vec2 dn = vec2(discCell.x, discCell.y * 1.85) / max(rDisc, 1e-3);
-      float lit = dot(dn, vec2(-0.55238, 0.83359));
-      float slope = smoothstep(0.12, 0.66, rDisc);
-      float relief = 1.0 + 0.55 * lit * slope;
-      float rimLip = exp(-(((rDisc - 0.72) / 0.035)*((rDisc - 0.72) / 0.035)));
-      float rimSide = 0.35 + 0.65 * clamp(0.5 + 0.5 * lit, 0.0, 1.0);
-      float coneShade = 1.0 - 0.45 * smoothstep(0.20, 0.60, rDisc) * clamp(-lit, 0.0, 1.0);
-      vec3 disc = (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill * coneShade) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * relief;
-      disc += mix(purpCol, vec3(1.0, 0.75, 1.0), 0.5) * rimLip * rimSide * 0.9;
-      float distFade = fogB * mix(1.0, 0.72, farB);
-      col += disc * discPulse * distFade;
-      gapMask *= 1.0 - 0.80 * (1.0 - smoothstep(0.50, 0.68, rDisc));
+    float dFade = 1.0 - smoothstep(0.08, 0.26, rNorm);
+    col += glowCol * dFade * 0.18 * smoothstep(0.045, 0.10, rNorm);
+
+  } else if (fam == 1) {
+    // ---- FAMILY B: Metallic relief discs + LED tubes (B0..B5, seam-fixed & uniform-driven) ----
+    float nFold = p0.x, rowFreq = p0.y, discRad = p0.z, ledThick = p0.w;
+    float ledFreq = p1.x, discDepth = p1.y, ledShift = p1.z, dotRad = p1.w;
+    vec3 wallCol = c0.xyz, discCol = c1.xyz, discHi = c2.xyz, ledCol = c3.xyz, ledHi = c4.xyz;
+
+    float octSec = TAU / nFold;
+    float aRot = ang + uBsC.z * 0.06;
+    float aMod = mod(aRot + TAU * 4.0, octSec);
+    float uAng = (aMod / octSec) * 2.0 - 1.0;
+
+    // Pure cylindrical log-depth zB (fixes mirror-seam heart/cusp artefact across B0..B5!)
+    float zB = lzE + travelLog * 0.88;
+
+    float rowCoord = zB * rowFreq;
+    float rowId = floor(rowCoord);
+    float rowF = fract(rowCoord) - 0.5;
+    float panelId = floor(mod(aRot + TAU * 4.0, TAU) / octSec);
+    float cellHash = h21(vec2(rowId * 3.71, panelId * 5.13 + 1.9 + nFold));
+
+    float seamGuard = smoothstep(0.94, 0.74, abs(uAng));
+    float uDisc = uAng * 1.15;
+    float vDisc = rowF * 1.92;
+    float rDisc = length(vec2(uDisc, vDisc));
+    float discMask = smoothstep(discRad + 0.04, discRad - 0.04, rDisc) * seamGuard;
+    float ringA = smoothstep(0.06, 0.015, abs(rDisc - discRad * 0.78)) * seamGuard;
+    float ringB = smoothstep(0.05, 0.012, abs(rDisc - discRad * 0.44)) * seamGuard;
+    float discCenter = smoothstep(discRad * 0.24, discRad * 0.04, rDisc) * seamGuard;
+    float discOuterRim = smoothstep(0.07, 0.012, abs(rDisc - discRad)) * seamGuard;
+
+    vec3 wCol = wallCol * (0.62 + 0.34 * (1.0 - abs(uAng) * 0.42));
+    if (rDisc < 1.25 && seamGuard > 0.001) {
+      float recShadow = smoothstep(discRad + 0.14, discRad - 0.02, rDisc) * (1.0 - discMask) * seamGuard;
+      wCol *= (1.0 - 0.58 * recShadow);
+      float bleedPos = max(rDisc - discRad, 0.0) * 5.0;
+      wCol += discCol * exp(-bleedPos * bleedPos) * 0.22 * seamGuard;
     }
 
-    // Intense cyan-white square LED lights in concentric rows between the disc columns (at |uAng| near 1.0)
-    float seamX = 1.0 - abs(uAng); // 0 right on the octagonal rib between facets
-    vec2 ledP = vec2(seamX * 3.8, fract(zB * 5.6) - 0.5);
-    float ledBox = max(abs(ledP.x - 0.42) * 1.45, abs(ledP.y) * 2.25);
-    float ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox);
-    float ledHalo = exp(-ledBox * ledBox * 3.2) * (1.0 - smoothstep(0.85, 1.25, ledBox));
-    float ledPulse = (0.85 + 0.50 * snare + 0.25 * kick) * mix(0.88, 1.25, swap);
-    vec3 cyanLED = vec3(0.05, 0.84, 1.00);
-    float ledDist = fogB * mix(1.0, 0.62, farB);
-    float ledShrink = mix(1.0, 1.35, farB);
-    ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox * ledShrink);
-    col += (cyanLED * ledHalo * 0.95 + mix(cyanLED, vec3(0.92, 0.98, 1.00), 0.72) * ledCore * 1.20) * ledPulse * ledDist;
-    col += cyanLED * exp(-ledBox * ledBox * 0.9) * 0.10 * hazeBand;
-    gapMask *= 1.0 - 0.70 * ledCore;
+    vec3 discShade = vec3(0.0);
+    if (discMask > 0.001) {
+      float rn = min(rDisc / max(discRad, 0.01), 0.999);
+      float groove = sin(rn * 18.85) * 0.16;
+      vec2 radialDir = (rDisc > 1e-4) ? (vec2(uDisc, vDisc) / rDisc) : vec2(0.0);
+      float slope = (rn * 0.65 + groove) * discDepth;
+      vec3 Nd = normalize(vec3(radialDir.x * slope, radialDir.y * slope, sqrt(max(0.15, 1.0 - min(0.85, slope * slope)))));
+      float dDiff = 0.36 + 0.64 * max(dot(Nd, L1), 0.0);
+      float dSpec1 = pow(max(dot(Nd, H1), 0.0), 46.0);
+      float dSpec2 = pow(max(dot(Nd, H2), 0.0), 20.0);
+      float dFres = 1.0 - max(dot(Nd, V), 0.0); dFres = dFres * dFres; dFres *= dFres;
 
-    // Sharp purple-violet pinpoint rim just outside the black centre (hole stays dark!)
-    float pinR_B = 0.036 * shortSide;
-    float rimB = exp(-(((rp - pinR_B * 1.40) / (0.012 * shortSide))*((rp - pinR_B * 1.40) / (0.012 * shortSide))));
-    col += vec3(0.75, 0.35, 1.00) * rimB * (0.34 + 0.20 * kick);   // pass 10b: subtler purple pinpoint ring
-    dotTint = vec3(0.78, 0.55, 1.00);
+      discShade = discCol * (0.48 + 0.62 * dDiff) * (0.80 + 0.30 * kick);
+      discShade += mix(discCol, discHi, 0.65) * (dSpec1 * 1.15 + dSpec2 * 0.38);
+      discShade += discHi * dFres * 0.35;
+      discShade = mix(discShade, discHi, (ringA * 0.62 + ringB * 0.42));
+      discShade *= (1.0 - 0.55 * discCenter);
+      discShade += discHi * discCenter * dSpec1 * 1.4;
+      discShade *= (0.72 + 0.34 * cellHash);
+    }
+
+    float ledCoord = zB * ledFreq + ledShift;
+    float ledF = fract(ledCoord) - 0.5;
+    float ledId = floor(ledCoord);
+    float ledHash = h21(vec2(ledId * 6.3, panelId * 2.7 + 4.1));
+    float lPos = ledF / max(ledThick, 0.01);
+    float ledTube = exp(-lPos * lPos);
+    float ledHalo = exp(-0.18 * lPos * lPos);
+    float ledBright = (0.52 + 0.48 * smoothstep(0.20, 0.85, ledHash)) * (0.78 + 0.38 * snare);
+    float ledEnd = smoothstep(0.98, 0.82, abs(uAng));
+    float lCyl = clamp(ledF / max(ledThick * 1.35, 0.01), -1.0, 1.0);
+    vec3 Nl = normalize(vec3(0.0, lCyl * 0.90, sqrt(max(0.10, 1.0 - lCyl * lCyl * 0.81))));
+    float lSpec = pow(max(dot(Nl, H1), 0.0), 42.0);
+    vec3 ledShade = (mix(ledCol, ledHi, ledTube * 0.82) * ledBright + ledHi * lSpec * 0.85) * ledTube * ledEnd;
+
+    float seamEdge = smoothstep(0.90, 0.985, abs(uAng));
+    float seamGroove = smoothstep(0.955, 0.998, abs(uAng));
+    float panelRim = seamEdge * (1.0 - seamGroove);
+    float beadCoord = zB * 9.5;
+    float beadF = fract(beadCoord) - 0.5;
+    float beadMask = smoothstep(dotRad, dotRad * 0.25, length(vec2((1.0 - abs(uAng)) * 4.2, beadF * 1.1))) * seamEdge;
+    vec3 beadCol = vec3(0.0);
+    if (beadMask > 0.001) {
+      vec3 Nb = normalize(vec3((1.0 - abs(uAng)) * 8.0 - 0.3, beadF * 3.0, 0.85));
+      float bSpec = pow(max(dot(Nb, H1), 0.0), 50.0);
+      beadCol = (mix(ledCol, ledHi, 0.55) * (0.7 + 0.4 * max(dot(Nb, L1), 0.0)) + ledHi * bSpec * 1.3) * beadMask * (0.78 + 0.42 * hat);
+    }
+
+    col = wCol;
+    col += discHi * discOuterRim * (0.38 + 0.45 * kick);
+    col = mix(col, discShade, discMask);
+    col += ledCol * ledHalo * 0.30 * ledEnd;
+    col += ledShade * 0.96;
+    col *= (1.0 - 0.52 * seamGroove);
+    col += mix(wallCol, discHi, 0.55) * panelRim * 0.48;
+    col += beadCol;
+    col *= depthAtten;
+
+    float holeRim = smoothstep(0.048, 0.088, rNorm) * smoothstep(0.18, 0.088, rNorm);
+    col += mix(discCol, ledCol, 0.5) * holeRim * 0.40;
 
   } else {
-    // ---- Look C (YT 2:18:20): Near-black mirrored gold/amber particle stream + radial edge streaks + downbeat/snare burst clusters ----
-    float taC = atan(uvBase.y, uvBase.x);
-    float secC = TAU / 8.0;
-    float aM = abs(mod(taC + TAU, secC) - 0.5 * secC) / (0.5 * secC); // 8-fold mirrored
-    float zC = lzE + travelLog;
-    float edgeStreak = smoothstep(1.30, 0.35, lzE); // particles elongate into short radial streaks near edges
+    // ---- FAMILY C: Metallic particle / ember starbursts (C0..C5, pure uniform-driven) ----
+    float nFold = p0.x, strkN = p0.y, strkSpd = p0.z, clusN = p0.w;
+    float clusRate = p1.x, clusSpd = p1.y, fineN = p1.z, strkLen = p1.w;
+    vec3 warmCol = c0.xyz, brightCol = c1.xyz, hotCol = c2.xyz, bgCol = c3.xyz, hazeCol = c4.xyz;
 
-    // Subtle dark warm-bronze chrome tube ribs for structural depth
-    float ribC = smoothstep(0.08, 0.0, abs(fract(aM * 3.0) - 0.5));
-    col += vec3(0.032, 0.022, 0.008) * (0.35 + 0.65 * ribC);
+    float rLog = log(max(rNorm, 0.025));
+    float sector = TAU / nFold;
+    float aMod = mod(ang + TAU * 4.0 + uBsC.z * 0.08, sector);
+    float aMir = abs(aMod - sector * 0.5);
+    float uAng = aMir / (sector * 0.5);
 
-    // ~4s pulse synced to downbeats / snares / bars
-    float barWave = ((0.5 + 0.5 * cos(barPos * TAU * 0.5))*(0.5 + 0.5 * cos(barPos * TAU * 0.5)));
-    float burst = clamp(0.42 + 0.58 * barWave + 0.85 * downbeat + 0.60 * snare + 0.25 * kick, 0.35, 1.85);
-    vec3 goldC  = vec3(1.00, 0.74, 0.16);
-    vec3 amberC = vec3(1.00, 0.46, 0.06);
-    vec3 warmW  = vec3(1.00, 0.94, 0.76);
+    col = bgCol * (0.45 + 0.55 * depthAtten);
 
-    // Layer 1: dense streaming gold/amber particles turning into radial streaks at outer edges
-    vec2 p1 = vec2(aM * 14.0, zC * 9.0);
-    vec2 id1 = floor(p1);
-    float h1 = cbHash(id1 + vec2(17.3, 41.9));
-    if (h1 > 0.38) {
-      vec2 j1 = vec2(cbHash(id1 + vec2(3.1, 7.7)), cbHash(id1 + vec2(9.4, 2.3))) * 0.64 + 0.18;
-      vec2 d1 = fract(p1) - j1;
-      d1.y *= mix(1.0, 0.26, edgeStreak); // elongate radially into streaks near edges!
-      float r1 = length(d1);
-      float c1 = 1.0 - smoothstep(0.04, 0.15, r1);
-      float g1 = exp(-r1 * r1 * 18.0);
-      vec3 pc1 = mix(amberC, mix(goldC, warmW, step(0.80, h1)), smoothstep(0.40, 0.82, h1));
-      col += pc1 * (c1 * 1.15 + g1 * 0.55) * (0.72 + 0.45 * burst) * mix(1.15, 0.92, swap);
+    // Layer 1: Radial streaks
+    float aCell = floor(uAng * strkN);
+    float aFrac = fract(uAng * strkN) - 0.5;
+    float hA = h21(vec2(aCell * 3.17, 9.1 + nFold));
+    float rPos = rLog * (3.8 + 2.4 * hA) - travelLog * (strkSpd + 0.85 * hA);
+    float rId = floor(rPos);
+    float rF = fract(rPos) - 0.5;
+    float hR = h21(vec2(aCell * 5.71, rId * 4.33 + 1.7));
+    float streakD = length(vec2(aFrac * (1.8 + 1.1 * hR), rF * strkLen));
+    float streakCore = smoothstep(0.32, 0.04, streakD) * smoothstep(0.28, 0.80, hR);
+    float streakGlow = exp(-4.8 * streakD * streakD) * smoothstep(0.22, 0.72, hR);
+    vec3 Ns = normalize(vec3(aFrac * 2.8, rF * 1.4, 0.82));
+    float sSpec = pow(max(dot(Ns, H1), 0.0), 42.0);
+    vec3 sCol = mix(warmCol, hotCol, smoothstep(0.25, 0.90, streakCore)) * (0.78 + 0.52 * kick)
+              + hotCol * sSpec * 0.90;
+    col += sCol * streakCore * (0.92 * depthAtten);
+    col += warmCol * streakGlow * (0.34 * depthAtten);
+
+    // Layer 2: Metallic bead/ember clusters
+    float cAng = uAng * clusN;
+    float cIdA = floor(cAng);
+    float cFA = fract(cAng) - 0.5;
+    float cR = rLog * clusRate - travelLog * clusSpd;
+    float cIdR = floor(cR);
+    float cFR = fract(cR) - 0.5;
+    float hC = h21(vec2(cIdA * 7.31, cIdR * 11.17 + 2.3 + nFold));
+    vec2 jOff = vec2(h21(vec2(cIdA, cIdR + 19.0)) - 0.5, h21(vec2(cIdA + 13.0, cIdR)) - 0.5) * 0.42;
+    vec2 beadV = vec2(cFA, cFR) - jOff;
+    float beadD = length(beadV);
+    float beadRad = 0.14 + 0.10 * hC;
+    float beadCore = smoothstep(beadRad, beadRad * 0.22, beadD) * smoothstep(0.32, 0.78, hC);
+    float beadGlow = exp(-6.8 * beadD * beadD) * smoothstep(0.26, 0.74, hC);
+    if (beadCore > 0.001) {
+      vec3 Nb = normalize(vec3(beadV.x / max(beadRad, 0.05), beadV.y / max(beadRad, 0.05),
+                               sqrt(max(0.08, 1.0 - min(0.92, (beadD * beadD) / max(beadRad * beadRad, 0.01))))));
+      float bDiff = 0.45 + 0.55 * max(dot(Nb, L1), 0.0);
+      float bSpec = pow(max(dot(Nb, H1), 0.0), 48.0);
+      vec3 bCol = mix(warmCol, brightCol, bDiff) * (0.85 + 0.45 * snare) + hotCol * bSpec * 1.20;
+      col += bCol * beadCore * (0.95 * depthAtten);
     }
+    col += warmCol * beadGlow * (0.28 * depthAtten);
 
-    // Layer 2: mid-scale golden sparks & edge speed-streaks
-    vec2 p2 = vec2(aM * 8.0, zC * 5.2);
-    vec2 id2 = floor(p2);
-    float h2 = cbHash(id2 + vec2(53.1, 11.7));
-    if (h2 > 0.56) {
-      vec2 j2 = vec2(cbHash(id2 + vec2(6.7, 14.1)), cbHash(id2 + vec2(2.9, 19.3))) * 0.56 + 0.22;
-      vec2 d2 = fract(p2) - j2;
-      d2.y *= mix(1.0, 0.22, edgeStreak);
-      float r2 = length(d2);
-      float c2 = 1.0 - smoothstep(0.05, 0.18, r2);
-      float g2 = exp(-r2 * r2 * 10.0);
-      col += mix(goldC, warmW, 0.45) * (c2 * 1.25 + g2 * 0.65) * (0.65 + 0.55 * burst) * mix(0.92, 1.20, swap);
-    }
+    // Layer 3: Fine drifting stardust
+    float dAng = uAng * fineN;
+    float dIdA = floor(dAng);
+    float dFA = fract(dAng) - 0.5;
+    float dR = rLog * 10.5 - travelLog * 0.90;
+    float dIdR = floor(dR);
+    float dFR = fract(dR) - 0.5;
+    float hD = h21(vec2(dIdA * 13.7, dIdR * 17.3 + 5.1));
+    float dustD = length(vec2(dFA, dFR));
+    float dust = smoothstep(0.26, 0.04, dustD) * smoothstep(0.55, 0.92, hD);
+    col += mix(brightCol, hotCol, 0.55) * dust * (0.72 + 0.55 * hat) * depthAtten;
 
-    // Layer 3: mirrored glowing golden cluster blooms & round arrangements on downbeats/snares
-    vec2 p3 = vec2(aM * 3.0, zC * 2.2);
-    vec2 id3 = floor(p3);
-    float h3 = cbHash(id3 + vec2(71.3, 23.7));
-    if (h3 > 0.48) {
-      vec2 j3 = vec2(cbHash(id3 + vec2(11.1, 5.3)), cbHash(id3 + vec2(15.7, 8.9))) * 0.44 + 0.28;
-      float r3 = length(fract(p3) - j3);
-      float clCore = 1.0 - smoothstep(0.06, 0.20, r3);
-      float clRing = exp(-(((r3 - 0.24) / 0.075)*((r3 - 0.24) / 0.075)));
-      float clGlow = exp(-r3 * r3 * 9.5);
-      col += (goldC * (clGlow * 0.72 + clRing * 0.55) + warmW * clCore * 0.95) * burst * 0.95;
-      gapMask *= 1.0 - 0.5 * clCore;
-    }
-
-    // Crisp gold-white pinpoint rim just outside the black centre
-    float pinR_C = 0.042 * shortSide;
-    float rimC = exp(-(((rp - pinR_C * 1.65) / (0.011 * shortSide))*((rp - pinR_C * 1.65) / (0.011 * shortSide))));
-    col += mix(goldC, warmW, 0.65) * rimC * (0.70 + 0.40 * burst);
-    dotTint = vec3(1.00, 0.86, 0.48);
+    float cHaze = smoothstep(0.05, 0.14, rNorm) * smoothstep(0.32, 0.14, rNorm);
+    col += hazeCol * cHaze * 0.40;
   }
 
-  // Bend shading
-  if (bendMag > 0.02) {
-    float side = dot(tubeP, bendDir) / max(rp, 1e-4);
-    float innerWall = smoothstep(-0.2, 0.8, side);
-    col *= 1.0 + bendMag * (0.12 * innerWall - 0.08 * (1.0 - innerWall));
-  }
-  col *= 1.0 - 0.50 * inhale;
-
-  // Same 1.667R bright outer dots layer (1m outside the 1.5m tunnel wall)
-  {
-    const float R_OUT = 1.667;
-    float zOut = tubeZ * R_OUT;
-    float lzOut = log(max(zOut, 1e-3));
-    float taO = (vIdx == 6) ? atan(tubeP.y, tubeP.x) : atan(uvBase.y, uvBase.x);
-    const float SA = 46.0;
-    const float SZ = 7.5;
-    vec2 sp = vec2(mod((taO / TAU + 0.5) * SA, SA), (lzOut + travelLog) * SZ);
-    vec2 sid = floor(sp);
-    sid.x = mod(sid.x, SA);
-    float hs = cbHash(sid + vec2(11.3, 27.9));
-    float midD = smoothstep(0.15, 1.1, lzOut) * (1.0 - smoothstep(1.8, 3.2, lzOut));
-    float dens = mix(0.64, 0.34, smoothstep(0.2, 3.0, lzOut)) - 0.14 * midD;
-    if (hs > dens) {
-      vec2 jit = vec2(cbHash(sid + vec2(3.7, 8.1)), cbHash(sid + vec2(9.2, 1.4))) * 0.7 + 0.15;
-      vec2 d = fract(sp) - jit;
-      vec2 fw = vec2(length(vec2(dFdx(sp.x), dFdy(sp.x))), length(vec2(dFdx(sp.y), dFdy(sp.y))));
-      vec2 dpx = d / max(fw, vec2(1e-5));
-      float rpx = length(dpx);
-      float core = 1.0 - smoothstep(0.55, 1.45, rpx);
-      float halo = (1.0 - smoothstep(1.2, 3.0, rpx)) * 0.22;
-      float tw = 1.0 + 0.35 * hat * (cbHash(sid + vec2(floor(t * 12.0) * 0.37, 4.2)) - 0.5) * 2.0;
-      float bri = (2.60 + 0.75 * kick) * tw;
-      float starFade = smoothstep(0.045 * shortSide, 0.13 * shortSide, rp) * exp(-0.55 * max(lzE - 1.3, 0.0));
-      col += mix(vec3(1.0), dotTint, 0.35) * (core + halo) * bri * gapMask * starFade;
-    }
-  }
-
-  float dim = exp(-0.28 * max(lzE - 1.60, 0.0));
-  float pinR = 0.042 * shortSide;
-  float pin = smoothstep(pinR * 0.45, pinR, rp);
-  return col * dim * pin * dimScale;
+  float dim = exp(-0.24 * max(lzE - 1.65, 0.0));
+  return min(col * dim * pin * dimScale, vec3(0.95));
 }
 
 vec3 renderChromeScene(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, float shortSide,
                        float bendL, float bendMag, vec2 bendDir,
-                       float tension, float inhale, float explode, float dimScale, float varF) {
+                       float tension, float inhale, float explode, float dimScale, float varF, int slot) {
   if (varF > 4.5) {
-    return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale, varF);
+    if (slot == 0) {
+      return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale,
+                          uYt0P0, uYt0P1, uYt0C0, uYt0C1, uYt0C2, uYt0C3, uYt0C4);
+    }
+    return renderYtLook(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale,
+                        uYt1P0, uYt1P1, uYt1C0, uYt1C1, uYt1C2, uYt1C3, uYt1C4);
   }
   return renderChromeBlocks(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, dimScale, varF);
 }
@@ -2073,7 +2032,7 @@ vec3 burningSky(){
     vec3 cOut = vec3(0.0);
     if (uGate < 0.28) {
       cOut = outChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x, 0)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     }
@@ -2081,7 +2040,7 @@ vec3 burningSky(){
     float bigInner = 0.76 * 0.022 * pow(1.42 / 0.022, pow(clamp((uGate - 0.12) / 0.88, 0.0, 1.0), 1.55));
     if (uGate > 0.20 && length(tubeP) < bigInner + 0.015) {
       cIn = inChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y, 1)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     }
@@ -2098,21 +2057,21 @@ vec3 burningSky(){
 
     if (rp < pRad - band) {
       col = inChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y, 1)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
     } else if (rp > pRad + band) {
       col = outChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x, 0)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
     } else {
       vec3 cOut = outChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x, 0)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 1.0, uBsN.z);
       vec3 cIn = inChrome
-        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y)
+        ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, pNextT, 0.0, 0.0, pDimIn, uBsN.y, 1)
         : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                          nwIO, nwV, nwB, nwD, nwK, 0.0, 0.0, 0.0, pNextT, 0.0, 0.0, uBsP3, pDimIn, 0.0, uBsN.w);
       float edge = smoothstep(-1.2*px, 1.2*px, pRad - rp);
@@ -2120,7 +2079,7 @@ vec3 burningSky(){
     }
   } else {
     col = outChrome
-      ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x)
+      ? renderChromeScene(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir, tension, inhale, explode, 1.0, uBsN.x, 0)
       : renderBsTunnel(uvBase, tubeP, tubeZ, lzE, scrP, shortSide, bendL, bendMag, bendDir,
                        wI, wV, wB, wD, wK, wO, outroFade, outroHold, tension, inhale, explode, uBsH, 1.0, 0.0, uBsN.z);
   }
@@ -2328,51 +2287,64 @@ function wrapVisualDriver(fn) {
       if (bs.isDownbeat) bars.push(i / AFPS);
     }
 
-    // Pass 9: Chrome-only pool (5 extruded-tile chrome variants + 3 YT looks A/B/C; zero stained-glass/wireframe/lotus)
+    // Pass 11: Chrome-only + 18 YT looks (5 chrome tiles + 3 YT originals + 15 YT variants)
     const pools = {
       intro: [
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('intro') },
-        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('intro') },
-        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('intro') },
-        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:yt-C1-ice-silver',      chrome: 1, chromeVar: 18, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:yt-C-gold-particles',   chrome: 1, chromeVar:  7, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:yt-B1-cobalt-gold',     chrome: 1, chromeVar: 13, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:blue-white',            chrome: 1, chromeVar:  1, pal: 0, style: 0, w: weightsFor('intro') },
+        { look: 'chrome:yt-C3-emerald-jade',    chrome: 1, chromeVar: 20, pal: 0, style: 0, w: weightsFor('intro') },
       ],
       outro: [
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('outro') },
-        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('outro') },
-        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('outro') },
-        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:yt-C5-cyan-gold',       chrome: 1, chromeVar: 22, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:yt-B4-violet-ice',      chrome: 1, chromeVar: 16, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:yt-C3-emerald-jade',    chrome: 1, chromeVar: 20, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:blue-white',            chrome: 1, chromeVar:  1, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:amber-white',           chrome: 1, chromeVar:  3, pal: 0, style: 0, w: weightsFor('outro') },
+        { look: 'chrome:green-cyan',            chrome: 1, chromeVar:  4, pal: 0, style: 0, w: weightsFor('outro') },
       ],
       verse: [
-        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:magenta-teal',        chrome: 1, chromeVar: 2, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('verse') },
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-B1-cobalt-gold',     chrome: 1, chromeVar: 13, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-A1-ice-chrome',      chrome: 1, chromeVar:  8, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:red-cyan',              chrome: 1, chromeVar:  0, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-B2-emerald-silver',  chrome: 1, chromeVar: 14, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-A3-violet-silver',   chrome: 1, chromeVar: 10, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-C4-violet-magenta',  chrome: 1, chromeVar: 21, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-B-magenta-cyan',     chrome: 1, chromeVar:  6, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:blue-white',            chrome: 1, chromeVar:  1, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-A-red-neon',         chrome: 1, chromeVar:  5, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:magenta-teal',          chrome: 1, chromeVar:  2, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-B5-teal-coral',      chrome: 1, chromeVar: 17, pal: 0, style: 0, w: weightsFor('verse') },
+        { look: 'chrome:yt-C-gold-particles',   chrome: 1, chromeVar:  7, pal: 0, style: 0, w: weightsFor('verse') },
       ],
       buildup: [
-        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('buildup') },
-        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-A2-emerald-gold',    chrome: 1, chromeVar:  9, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-C2-crimson-ember',   chrome: 1, chromeVar: 19, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-A4-amber-crimson',   chrome: 1, chromeVar: 11, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:green-cyan',            chrome: 1, chromeVar:  4, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-B3-crimson-amber',   chrome: 1, chromeVar: 15, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:amber-white',           chrome: 1, chromeVar:  3, pal: 0, style: 0, w: weightsFor('buildup') },
+        { look: 'chrome:yt-C-gold-particles',   chrome: 1, chromeVar:  7, pal: 0, style: 0, w: weightsFor('buildup') },
       ],
       drop: [
-        { look: 'chrome:yt-A-red-neon',       chrome: 1, chromeVar: 5, pal: 1, style: 0, w: weightsFor('drop') },
-        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 2, style: 0, w: weightsFor('drop') },
-        { look: 'chrome:magenta-teal',        chrome: 1, chromeVar: 2, pal: 3, style: 0, w: weightsFor('drop') },
-        { look: 'chrome:red-cyan',            chrome: 1, chromeVar: 0, pal: 0, style: 0, w: weightsFor('drop') },
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 1, style: 0, w: weightsFor('drop') },
-        { look: 'chrome:green-cyan',          chrome: 1, chromeVar: 4, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-A5-cyan-magenta',    chrome: 1, chromeVar: 12, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-B3-crimson-amber',   chrome: 1, chromeVar: 15, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-C2-crimson-ember',   chrome: 1, chromeVar: 19, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-A-red-neon',         chrome: 1, chromeVar:  5, pal: 1, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-B-magenta-cyan',     chrome: 1, chromeVar:  6, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-A4-amber-crimson',   chrome: 1, chromeVar: 11, pal: 0, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-B5-teal-coral',      chrome: 1, chromeVar: 17, pal: 3, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:yt-C4-violet-magenta',  chrome: 1, chromeVar: 21, pal: 2, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:magenta-teal',          chrome: 1, chromeVar:  2, pal: 3, style: 0, w: weightsFor('drop') },
+        { look: 'chrome:red-cyan',              chrome: 1, chromeVar:  0, pal: 0, style: 0, w: weightsFor('drop') },
       ],
       breakdown: [
-        { look: 'chrome:yt-C-gold-particles', chrome: 1, chromeVar: 7, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'chrome:amber-white',         chrome: 1, chromeVar: 3, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'chrome:blue-white',          chrome: 1, chromeVar: 1, pal: 0, style: 0, w: weightsFor('breakdown') },
-        { look: 'chrome:yt-B-magenta-cyan',   chrome: 1, chromeVar: 6, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-C3-emerald-jade',    chrome: 1, chromeVar: 20, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-B4-violet-ice',      chrome: 1, chromeVar: 16, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-C1-ice-silver',      chrome: 1, chromeVar: 18, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:yt-C-gold-particles',   chrome: 1, chromeVar:  7, pal: 0, style: 0, w: weightsFor('breakdown') },
+        { look: 'chrome:amber-white',           chrome: 1, chromeVar:  3, pal: 0, style: 0, w: weightsFor('breakdown') },
       ],
     };
     const cursors = { intro: 0, outro: 0, verse: 0, buildup: 0, drop: 0, breakdown: 0 };
@@ -2518,12 +2490,13 @@ function wrapVisualDriver(fn) {
     for (const k of Object.keys(pools)) poolSizes[k] = pools[k].length;
     const sameLookPortal = portals.some(p => p.fromLook === p.toLook);
     const nonChromeCount = timeline.filter(s => !s.chrome || !s.look.startsWith('chrome:')).length;
-    const hasA = timeline.some(s => s.chromeVar === 5);
-    const hasB = timeline.some(s => s.chromeVar === 6);
-    const hasC = timeline.some(s => s.chromeVar === 7);
+    const hasA = timeline.some(s => s.look.startsWith('chrome:yt-A'));
+    const hasB = timeline.some(s => s.look.startsWith('chrome:yt-B'));
+    const hasC = timeline.some(s => s.look.startsWith('chrome:yt-C'));
+    const variantsUsed = Array.from(new Set(timeline.map(s => s.look)));
     const ok = (maxLen <= MAX_SCENE_LEN + 1e-6) && !repeatFound && !pingPongFound && !sameLookPortal && (nonChromeCount === 0) && hasA && hasB && hasC;
     if (typeof window !== 'undefined') {
-      window.__visualScenes = { timeline, portals: portals.map(p => ({ t: +p.t.toFixed(3), type: p.portalType, from: p.fromLook, to: p.toLook })), maxLen, repeatFound, pingPongFound, sameLookPortal, nonChromeCount, hasA, hasB, hasC, poolSizes, ok, bpm, barDur };
+      window.__visualScenes = { timeline, portals: portals.map(p => ({ t: +p.t.toFixed(3), type: p.portalType, from: p.fromLook, to: p.toLook })), maxLen, repeatFound, pingPongFound, sameLookPortal, nonChromeCount, hasA, hasB, hasC, variantsUsed, poolSizes, ok, bpm, barDur };
     }
     return { scenes, portals, chromeDepth, AFPS, N, sceneAt };
   }
@@ -2585,6 +2558,34 @@ function wrapVisualDriver(fn) {
 }
 
 export function setDriver(fn){ DRIVER = wrapVisualDriver(fn) || DEFAULT_DRIVER; }
+
+const YT_LOOK_PARAMS = {
+  // Family A (fam=0): p0=[nFold, rayW, arcStep, arcSeg], p1=[arcSpd, arcDuty, burstRate, dotRad]
+  //                   c0=[hi, fam], c1=[lo, 0], c2=[glow, 0], c3=[rim, 0], c4=[darkTint, 0]
+  5:  [[8, 0.16, 4.6, 1], [1.35, 0.24, 1.5, 0.13], [1.00, 0.14, 0.18, 0], [0.76, 0.04, 0.08, 0], [0.58, 0.03, 0.06, 0], [1.00, 0.72, 0.74, 0], [0.06, 0.015, 0.02, 0]],
+  8:  [[12, 0.09, 6.2, 3], [1.85, 0.20, 2.2, 0.10], [0.76, 0.94, 1.00, 0], [0.18, 0.56, 0.96, 0], [0.10, 0.34, 0.68, 0], [0.96, 0.98, 1.00, 0], [0.015, 0.03, 0.06, 0]],
+  9:  [[6, 0.24, 3.2, 1], [0.95, 0.16, 1.1, 0.18], [0.98, 0.84, 0.32, 0], [0.08, 0.78, 0.42, 0], [0.04, 0.44, 0.24, 0], [1.00, 0.94, 0.68, 0], [0.012, 0.045, 0.028, 0]],
+  10: [[10, 0.13, 5.4, 2], [1.55, 0.28, 1.8, 0.12], [0.84, 0.54, 1.00, 0], [0.44, 0.14, 0.88, 0], [0.28, 0.08, 0.56, 0], [0.92, 0.92, 1.00, 0], [0.032, 0.016, 0.055, 0]],
+  11: [[8, 0.21, 3.8, 1], [1.20, 0.14, 1.4, 0.16], [1.00, 0.66, 0.14, 0], [0.86, 0.14, 0.06, 0], [0.56, 0.16, 0.04, 0], [1.00, 0.88, 0.62, 0], [0.052, 0.020, 0.010, 0]],
+  12: [[12, 0.11, 7.0, 2], [2.25, 0.22, 2.7, 0.11], [0.24, 0.96, 1.00, 0], [0.94, 0.12, 0.66, 0], [0.42, 0.10, 0.52, 0], [0.90, 0.98, 1.00, 0], [0.018, 0.038, 0.055, 0]],
+  // Family B (fam=1): p0=[nFold, rowFreq, discRad, ledThick], p1=[ledFreq, discDepth, ledShift, dotRad]
+  //                   c0=[wall, fam], c1=[disc, 0], c2=[discHi, 0], c3=[led, 0], c4=[ledHi, 0]
+  6:  [[8, 2.85, 0.56, 0.12], [5.70, 1.00, 0.50, 0.24], [0.20, 0.05, 0.22, 1], [0.94, 0.20, 0.84, 0], [1.00, 0.80, 0.98, 0], [0.16, 0.90, 1.00, 0], [0.86, 0.98, 1.00, 0]],
+  13: [[6, 2.15, 0.66, 0.10], [4.30, 1.25, 0.50, 0.22], [0.05, 0.10, 0.26, 1], [0.18, 0.54, 1.00, 0], [0.76, 0.90, 1.00, 0], [1.00, 0.78, 0.22, 0], [1.00, 0.96, 0.76, 0]],
+  14: [[10, 3.60, 0.50, 0.09], [7.20, 0.90, 0.00, 0.18], [0.04, 0.18, 0.12, 1], [0.12, 0.84, 0.48, 0], [0.74, 1.00, 0.86, 0], [0.82, 0.90, 0.98, 0], [0.98, 1.00, 1.00, 0]],
+  15: [[8, 2.40, 0.63, 0.15], [4.80, 1.35, 0.50, 0.26], [0.22, 0.04, 0.06, 1], [0.92, 0.12, 0.18, 0], [1.00, 0.72, 0.70, 0], [1.00, 0.62, 0.12, 0], [1.00, 0.92, 0.70, 0]],
+  16: [[12, 4.10, 0.46, 0.08], [8.20, 0.85, 0.50, 0.16], [0.13, 0.06, 0.24, 1], [0.64, 0.26, 1.00, 0], [0.88, 0.78, 1.00, 0], [0.56, 0.92, 1.00, 0], [0.92, 0.98, 1.00, 0]],
+  17: [[6, 3.25, 0.58, 0.13], [6.50, 1.15, 0.00, 0.22], [0.04, 0.18, 0.20, 1], [0.10, 0.82, 0.78, 0], [0.74, 1.00, 0.96, 0], [1.00, 0.42, 0.34, 0], [1.00, 0.84, 0.78, 0]],
+  // Family C (fam=2): p0=[nFold, strkN, strkSpd, clusN], p1=[clusRate, clusSpd, fineN, strkLen]
+  //                   c0=[warm, fam], c1=[bright, 0], c2=[hot, 0], c3=[bg, 0], c4=[haze, 0]
+  7:  [[8, 7.0, 1.35, 11.0], [7.2, 1.10, 19.0, 0.85], [0.96, 0.64, 0.16, 2], [1.00, 0.88, 0.44, 0], [1.00, 0.96, 0.82, 0], [0.06, 0.032, 0.008, 0], [0.46, 0.26, 0.06, 0]],
+  18: [[12, 10.0, 1.75, 14.0], [8.5, 1.30, 26.0, 0.55], [0.42, 0.78, 1.00, 2], [0.82, 0.94, 1.00, 0], [0.98, 1.00, 1.00, 0], [0.015, 0.035, 0.065, 0], [0.18, 0.42, 0.64, 0]],
+  19: [[6, 5.0, 1.10, 8.0], [5.4, 1.45, 14.0, 1.05], [0.96, 0.20, 0.10, 2], [1.00, 0.54, 0.18, 0], [1.00, 0.88, 0.64, 0], [0.065, 0.014, 0.010, 0], [0.50, 0.12, 0.06, 0]],
+  20: [[10, 8.5, 1.50, 13.0], [8.0, 1.00, 22.0, 0.75], [0.14, 0.88, 0.48, 2], [0.64, 1.00, 0.72, 0], [0.92, 1.00, 0.90, 0], [0.010, 0.050, 0.028, 0], [0.08, 0.44, 0.24, 0]],
+  21: [[8, 6.0, 1.65, 16.0], [9.2, 1.25, 24.0, 0.92], [0.76, 0.24, 0.98, 2], [1.00, 0.54, 0.96, 0], [1.00, 0.90, 1.00, 0], [0.045, 0.015, 0.062, 0], [0.40, 0.12, 0.52, 0]],
+  22: [[12, 11.0, 1.90, 9.0], [6.2, 0.95, 21.0, 0.60], [0.14, 0.90, 0.98, 2], [1.00, 0.84, 0.34, 0], [0.94, 1.00, 0.92, 0], [0.012, 0.042, 0.055, 0], [0.10, 0.42, 0.48, 0]],
+};
+
 export function start(canvas){
   const gl = canvas.getContext('webgl2',{preserveDrawingBuffer:true, antialias:false});
   const sh=(ty,src)=>{const s=gl.createShader(ty);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;};
@@ -2596,6 +2597,13 @@ export function start(canvas){
   const U={res:gl.getUniformLocation(pr,'res'),t:gl.getUniformLocation(pr,'t'),fr:gl.getUniformLocation(pr,'fr'),beat:gl.getUniformLocation(pr,'uBeat')};
   const SU={}; for(const k of ST) SU[k]=gl.getUniformLocation(pr,'s'+k[0].toUpperCase()+k.slice(1));
   const BU={}; for(const k of ['uBsA','uBsB','uBsC','uBsD','uBsE','uBsF','uBsG','uBsH','uBsI','uBsJ','uBsK','uBsL','uBsIters','uBsKey','uBsP0','uBsP1','uBsP2','uBsP3','uBsM','uBsN','uBsOn']) BU[k]=gl.getUniformLocation(pr,k);
+  const YU = [0, 1].map(s => ['P0','P1','C0','C1','C2','C3','C4'].map(n => gl.getUniformLocation(pr, 'uYt' + s + n)));
+  function uploadYt(slot, v) {
+    const row = YT_LOOK_PARAMS[Math.round(v)];
+    if (!row) return;
+    const locs = YU[slot];
+    for (let i = 0; i < 7; i++) gl.uniform4f(locs[i], row[i][0], row[i][1], row[i][2], row[i][3]);
+  }
   function render(t){
     const fr=Math.round(t*FPS); const tq=fr/FPS;   // quantise to frames: fully deterministic
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -2638,10 +2646,13 @@ export function start(canvas){
         gl.uniform4f(BU.uBsP3, npw[0], npw[1], npw[2], npw[3]);
         gl.uniform4f(BU.uBsM, bs.chrome||0, ap.nextChrome||0, ap.u||0, bs.chromeTravel||0);
         gl.uniform4f(BU.uBsN, bs.chromeVar||0, ap.nextChromeVar||0, bs.lookStyle||0, ap.nextStyle||0);
+        uploadYt(0, bs.chromeVar||0);
+        uploadYt(1, ap.nextChromeVar||0);
       } else {
         gl.uniform4f(BU.uBsP0, 0, 0, 1, 0);
         gl.uniform4f(BU.uBsM, bs.chrome||0, 0, 0, bs.chromeTravel||0);
         gl.uniform4f(BU.uBsN, bs.chromeVar||0, 0, bs.lookStyle||0, 0);
+        uploadYt(0, bs.chromeVar||0);
       }
       { // stage 2d: eased camera roll from bend velocity
         const smp = (tt) => { const q = DRIVER(Math.max(0, tt)); const b = q && q.bs; return b ? [b.bendX||0, b.bendY||0] : [0,0]; };
