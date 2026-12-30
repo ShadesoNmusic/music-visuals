@@ -1536,8 +1536,8 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     float dRay1 = abs(aM - 0.22);
     float dRay2 = abs(aM - 0.72);
     float rayW = 0.020 + 0.018 * smoothstep(2.0, 0.4, lzE);
-    float r1 = exp(-pow(dRay1 / rayW, 2.0));
-    float r2 = exp(-pow(dRay2 / (rayW * 1.15), 2.0));
+    float r1 = exp(-((dRay1 / rayW)*(dRay1 / rayW)));
+    float r2 = exp(-((dRay2 / (rayW * 1.15))*(dRay2 / (rayW * 1.15))));
     float rayPulse = 0.55 + 0.45 * sin(zA * 5.0 - aM * 3.0);
     float raySeg = smoothstep(0.10, 0.45, fract(zA * 0.55 + 0.25));
     float rayMask = max(r1 * (0.65 + 0.35 * raySeg), r2 * 0.75 * rayPulse);
@@ -1559,12 +1559,17 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float dGlow = exp(-dotR * dotR * 6.5);
       // Pass 10b: metallic beads - sphere normal, specular, bevel rim, dark lower edge (thickness), dark-to-bright gradient
       vec2 dq = vec2(dAng * 1.35, (wf - 0.5) * 4.2);
-      float rr = clamp(dotR / 0.24, 0.0, 1.0);
-      vec2 nxy = dq / max(dotR, 1e-3) * rr;
-      float nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
-      vec3 nrm = vec3(nxy, nz);
-      float diff = clamp(dot(nrm, normalize(vec3(-0.45, 0.55, 0.70))), 0.0, 1.0);
-      float specB = pow(clamp(dot(nrm, normalize(vec3(-0.35, 0.45, 0.82))), 0.0, 1.0), 18.0);
+      // pass 10c: bead shading only where the bead is drawn (dotR < 0.27); outside, bead = 0 so these terms are unused
+      float diff = 0.0, specB = 0.0, nz = 0.0;
+      vec2 nxy = vec2(0.0);
+      if (dotR < 0.30) {
+        float rr = clamp(dotR / 0.24, 0.0, 1.0);
+        nxy = dq / max(dotR, 1e-3) * rr;
+        nz = sqrt(max(0.0, 1.0 - dot(nxy, nxy)));
+        vec3 nrm = vec3(nxy, nz);
+        diff = clamp(dot(nrm, vec3(-0.45113, 0.55138, 0.70176)), 0.0, 1.0);
+        specB = pow(clamp(dot(nrm, vec3(-0.35046, 0.45059, 0.82107)), 0.0, 1.0), 18.0);
+      }
       float bead = 1.0 - smoothstep(0.20, 0.27, dotR);
       float bevelB = smoothstep(0.13, 0.20, dotR) * bead;                 // raised rim
       float thickB = bevelB * clamp(0.5 + 0.5 * (nxy.y) * -1.0, 0.0, 1.0); // lower side face darker
@@ -1580,7 +1585,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       gapMask *= 1.0 - 0.6 * dCore;
     } else if (phase < 1.5) {
       // Beat 2: thin red concentric ring with radial tick marks
-      float ringCore = exp(-pow(dRing / 0.032, 2.0));
+      float ringCore = exp(-((dRing / 0.032)*(dRing / 0.032)));
       float tickAng = smoothstep(0.16, 0.04, abs(fract(aM * 4.0) - 0.5));
       float tickRad = smoothstep(0.16, 0.03, dRing);
       float ticks = tickAng * tickRad;
@@ -1650,7 +1655,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
     // Crisp hot pink-white pinpoint rim just outside the black centre (keeps inner 3% hole dark!)
     float pinR_A = 0.036 * shortSide;
-    float rimCore = exp(-pow((rp - pinR_A * 1.38) / (0.011 * shortSide), 2.0));
+    float rimCore = exp(-(((rp - pinR_A * 1.38) / (0.011 * shortSide))*((rp - pinR_A * 1.38) / (0.011 * shortSide))));
     col += mix(neonRed, hotPink, 0.72) * rimCore * (0.75 + 0.40 * kick);
     dotTint = vec3(1.00, 0.45, 0.50);
 
@@ -1684,14 +1689,14 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     float dScale = mix(1.0, 0.80, farB);
     rDisc /= dScale;
     // recess shadow ring in the wall around each disc (set-in look)
-    float recess = exp(-pow((rDisc - 0.80) / 0.07, 2.0));
+    float recess = exp(-(((rDisc - 0.80) / 0.07)*((rDisc - 0.80) / 0.07)));
     col *= 1.0 - 0.55 * recess * (1.0 - 0.5 * farB);
     // magenta glow bleeding from the disc onto the surrounding wall, depth-faded
-    float discBleed = exp(-pow((rDisc - 0.86) / 0.22, 2.0)) * (1.0 - smoothstep(0.74, 0.84, rDisc));
+    float discBleed = exp(-(((rDisc - 0.86) / 0.22)*((rDisc - 0.86) / 0.22))) * (1.0 - smoothstep(0.74, 0.84, rDisc));
     col += vec3(0.70, 0.08, 0.72) * discBleed * 0.38 * fogB * (0.8 + 0.6 * kick);
     if (rDisc < 0.78) {
-      float outerRing = exp(-pow((rDisc - 0.62) / 0.085, 2.0));
-      float midRing   = exp(-pow((rDisc - 0.38) / 0.070, 2.0));
+      float outerRing = exp(-(((rDisc - 0.62) / 0.085)*((rDisc - 0.62) / 0.085)));
+      float midRing   = exp(-(((rDisc - 0.38) / 0.070)*((rDisc - 0.38) / 0.070)));
       float coneFill  = (1.0 - smoothstep(0.15, 0.66, rDisc)) * 0.42;
       float lensDot   = 1.0 - smoothstep(0.05, 0.14, rDisc);
       float discPulse = (0.78 + 0.92 * kick) * mix(1.22, 0.85, swap);
@@ -1699,10 +1704,10 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       vec3 purpCol = vec3(0.56, 0.12, 1.00);
       // relief: cone lit from upper-left, shadowed lower-right; rim light on the outer lip
       vec2 dn = vec2(discCell.x, discCell.y * 1.85) / max(rDisc, 1e-3);
-      float lit = dot(dn, normalize(vec2(-0.55, 0.83)));
+      float lit = dot(dn, vec2(-0.55238, 0.83359));
       float slope = smoothstep(0.12, 0.66, rDisc);
       float relief = 1.0 + 0.55 * lit * slope;
-      float rimLip = exp(-pow((rDisc - 0.72) / 0.035, 2.0));
+      float rimLip = exp(-(((rDisc - 0.72) / 0.035)*((rDisc - 0.72) / 0.035)));
       float rimSide = 0.35 + 0.65 * clamp(0.5 + 0.5 * lit, 0.0, 1.0);
       float coneShade = 1.0 - 0.45 * smoothstep(0.20, 0.60, rDisc) * clamp(-lit, 0.0, 1.0);
       vec3 disc = (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill * coneShade) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * relief;
@@ -1729,7 +1734,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
     // Sharp purple-violet pinpoint rim just outside the black centre (hole stays dark!)
     float pinR_B = 0.036 * shortSide;
-    float rimB = exp(-pow((rp - pinR_B * 1.40) / (0.012 * shortSide), 2.0));
+    float rimB = exp(-(((rp - pinR_B * 1.40) / (0.012 * shortSide))*((rp - pinR_B * 1.40) / (0.012 * shortSide))));
     col += vec3(0.75, 0.35, 1.00) * rimB * (0.34 + 0.20 * kick);   // pass 10b: subtler purple pinpoint ring
     dotTint = vec3(0.78, 0.55, 1.00);
 
@@ -1746,7 +1751,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     col += vec3(0.032, 0.022, 0.008) * (0.35 + 0.65 * ribC);
 
     // ~4s pulse synced to downbeats / snares / bars
-    float barWave = pow(0.5 + 0.5 * cos(barPos * TAU * 0.5), 2.0);
+    float barWave = ((0.5 + 0.5 * cos(barPos * TAU * 0.5))*(0.5 + 0.5 * cos(barPos * TAU * 0.5)));
     float burst = clamp(0.42 + 0.58 * barWave + 0.85 * downbeat + 0.60 * snare + 0.25 * kick, 0.35, 1.85);
     vec3 goldC  = vec3(1.00, 0.74, 0.16);
     vec3 amberC = vec3(1.00, 0.46, 0.06);
@@ -1789,7 +1794,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       vec2 j3 = vec2(cbHash(id3 + vec2(11.1, 5.3)), cbHash(id3 + vec2(15.7, 8.9))) * 0.44 + 0.28;
       float r3 = length(fract(p3) - j3);
       float clCore = 1.0 - smoothstep(0.06, 0.20, r3);
-      float clRing = exp(-pow((r3 - 0.24) / 0.075, 2.0));
+      float clRing = exp(-(((r3 - 0.24) / 0.075)*((r3 - 0.24) / 0.075)));
       float clGlow = exp(-r3 * r3 * 9.5);
       col += (goldC * (clGlow * 0.72 + clRing * 0.55) + warmW * clCore * 0.95) * burst * 0.95;
       gapMask *= 1.0 - 0.5 * clCore;
@@ -1797,7 +1802,7 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
     // Crisp gold-white pinpoint rim just outside the black centre
     float pinR_C = 0.042 * shortSide;
-    float rimC = exp(-pow((rp - pinR_C * 1.65) / (0.011 * shortSide), 2.0));
+    float rimC = exp(-(((rp - pinR_C * 1.65) / (0.011 * shortSide))*((rp - pinR_C * 1.65) / (0.011 * shortSide))));
     col += mix(goldC, warmW, 0.65) * rimC * (0.70 + 0.40 * burst);
     dotTint = vec3(1.00, 0.86, 0.48);
   }
