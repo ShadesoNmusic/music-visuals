@@ -580,7 +580,7 @@ async function startOfflineExport(fromStart){
   window.__setTime(position());
   if (failure){
     if (String(failure.message) === 'cancelled') dlMsg('Export cancelled.');
-    else { console.error(failure); dlMsg('Export failed: ' + (failure && failure.message || failure), true); }
+    else { console.error(failure); offlineSupported = false; dlMsg('MP4 export failed (' + (failure && failure.message || failure) + '), using realtime recorder instead…', true); return startRecording(fromStart, true); }
     return;
   }
   const base = (trackName || 'track').replace(/\.[^.]+$/, '').replace(/[\\/:*?"<>|]+/g, '_').trim() || 'track';
