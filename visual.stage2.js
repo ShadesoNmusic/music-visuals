@@ -1572,9 +1572,28 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float arcRad = 1.0 - smoothstep(0.13, 0.19, dRing);
       float arcSeg = smoothstep(0.12, 0.17, abs(fract(aM * 2.0) - 0.5));
       float arcMask = arcRad * arcSeg;
-      float arcBev = 1.0 - smoothstep(0.0, 0.04, abs(dRing - 0.14));
-      col += neonRed * (arcMask * 0.92 + arcBev * arcSeg * 0.75) * (0.88 + 0.55 * kick);
-      col += vec3(1.00, 0.35, 0.28) * arcMask * 0.22;
+      // Pass 10: metallic red arc blocks with bevels, side faces (thickness) and depth falloff
+      float sgnR = (wf - 0.5) < 0.0 ? -1.0 : 1.0;          // -1 / +1 = the two radial edges of the band
+      float eAng = abs(fract(aM * 2.0) - 0.5);             // 0.5 at segment centre, ~0.145 at segment gap
+      float dEdgeR = 0.19 - dRing;                         // distance to radial edge of the block
+      float dEdgeA = eAng - 0.145;                         // distance to angular edge of the segment
+      float bevR = 1.0 - smoothstep(0.0, 0.035, dEdgeR);
+      float bevA = 1.0 - smoothstep(0.0, 0.030, dEdgeA);
+      float bevel = max(bevR, bevA) * arcSeg;
+      float sideInner = bevR * step(sgnR, 0.0);             // far side face (thickness)
+      float sideOuter = bevR * step(0.0, sgnR);             // near lip, catches light
+      float faceU = clamp(dRing / 0.19, 0.0, 1.0);
+      float spec = pow(max(0.0, 1.0 - abs(faceU - 0.42) * 2.6), 6.0);
+      float streak = pow(max(0.0, 1.0 - abs(eAng - 0.36) * 5.0), 3.0);
+      float rimLit = bevel * (0.55 + 0.45 * step(0.0, sgnR)) + sideOuter * 0.6;
+      float depthA = exp(-0.30 * max(lzE - 0.25, 0.0));     // darker red-to-black with depth
+      vec3 metalBase = mix(vec3(0.42, 0.015, 0.025), vec3(1.00, 0.10, 0.10), 0.35 + 0.65 * depthA);
+      vec3 metal = metalBase * (0.55 + 0.45 * (1.0 - faceU * 0.5));
+      metal *= 1.0 - 0.78 * sideInner - 0.60 * bevA;        // shaded side faces
+      metal += vec3(1.00, 0.62, 0.58) * spec * (0.55 + 0.45 * streak) * depthA;
+      metal += mix(vec3(1.00, 0.30, 0.30), vec3(1.00, 0.86, 0.84), 0.45) * rimLit * 1.15 * (0.4 + 0.6 * depthA);
+      metal = mix(metal, metal * vec3(0.55, 0.30, 0.32), 1.0 - depthA);
+      col += metal * arcMask * (0.95 + 0.50 * kick) * mix(1.05, 0.92, swap);
       gapMask *= 1.0 - 0.75 * arcMask;
     }
 
@@ -1608,11 +1627,29 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
 
     // Dark gunmetal octagonal wall panels + metallic bevel frames
     float pFrame = smoothstep(0.06, 0.0, abs(abs(uAng) - 0.76)) + smoothstep(0.07, 0.0, abs(fract(zB * 3.1) - 0.5));
-    col += vec3(0.032, 0.022, 0.055) + vec3(0.14, 0.08, 0.24) * pFrame * 0.55;
+    // Pass 10: depth cues. lzE grows toward the centre (far); near = outer edges.
+    float farB = smoothstep(0.10, 2.30, lzE);
+    float fogB = exp(-0.55 * max(lzE - 0.15, 0.0));
+    float nearB = 1.0 - farB;
+    col += (vec3(0.032, 0.022, 0.055) + vec3(0.14, 0.08, 0.24) * pFrame * 0.55) * mix(1.0, 0.30, farB);
+    // soft magenta volumetric haze between the discs and the walls, stronger mid-depth, gone at the core
+    float hazeBand = smoothstep(0.0, 0.9, lzE) * (1.0 - smoothstep(1.6, 3.0, lzE));
+    float hazeMod = 0.70 + 0.30 * sin(zB * 3.1 + uAng * 2.0);
+    float hazeGap = smoothstep(0.55, 0.95, abs(uAng)) * 0.5 + 0.5;
+    col += vec3(0.62, 0.10, 0.70) * (0.30 * hazeBand * hazeMod * hazeGap + 0.07 * nearB);
 
     // Glowing magenta/purple speaker-cone discs along the centre of each of the 8 facets
     vec2 discCell = vec2(uAng * 1.35, fract(zB * 2.8) - 0.5);
     float rDisc = length(vec2(discCell.x, discCell.y * 1.85));
+    // Pass 10: shrink discs toward the centre
+    float dScale = mix(1.0, 0.80, farB);
+    rDisc /= dScale;
+    // recess shadow ring in the wall around each disc (set-in look)
+    float recess = exp(-pow((rDisc - 0.80) / 0.07, 2.0));
+    col *= 1.0 - 0.55 * recess * (1.0 - 0.5 * farB);
+    // magenta glow bleeding from the disc onto the surrounding wall, depth-faded
+    float discBleed = exp(-pow((rDisc - 0.86) / 0.22, 2.0)) * (1.0 - smoothstep(0.74, 0.84, rDisc));
+    col += vec3(0.70, 0.08, 0.72) * discBleed * 0.38 * fogB * (0.8 + 0.6 * kick);
     if (rDisc < 0.78) {
       float outerRing = exp(-pow((rDisc - 0.62) / 0.085, 2.0));
       float midRing   = exp(-pow((rDisc - 0.38) / 0.070, 2.0));
@@ -1621,7 +1658,18 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
       float discPulse = (0.78 + 0.92 * kick) * mix(1.22, 0.85, swap);
       vec3 magCol = vec3(0.98, 0.10, 0.92);
       vec3 purpCol = vec3(0.56, 0.12, 1.00);
-      col += (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * discPulse;
+      // relief: cone lit from upper-left, shadowed lower-right; rim light on the outer lip
+      vec2 dn = vec2(discCell.x, discCell.y * 1.85) / max(rDisc, 1e-3);
+      float lit = dot(dn, normalize(vec2(-0.55, 0.83)));
+      float slope = smoothstep(0.12, 0.66, rDisc);
+      float relief = 1.0 + 0.55 * lit * slope;
+      float rimLip = exp(-pow((rDisc - 0.72) / 0.035, 2.0));
+      float rimSide = 0.35 + 0.65 * clamp(0.5 + 0.5 * lit, 0.0, 1.0);
+      float coneShade = 1.0 - 0.45 * smoothstep(0.20, 0.60, rDisc) * clamp(-lit, 0.0, 1.0);
+      vec3 disc = (magCol * (outerRing * 1.10 + midRing * 0.85 + coneFill * coneShade) + purpCol * outerRing * 0.45 + vec3(1.0, 0.85, 1.0) * lensDot * 1.25) * relief;
+      disc += mix(purpCol, vec3(1.0, 0.75, 1.0), 0.5) * rimLip * rimSide * 0.9;
+      float distFade = fogB * mix(1.0, 0.55, farB);
+      col += disc * discPulse * distFade;
       gapMask *= 1.0 - 0.80 * (1.0 - smoothstep(0.50, 0.68, rDisc));
     }
 
@@ -1633,7 +1681,11 @@ vec3 renderYtLook(vec2 uvBase, vec2 tubeP, float tubeZ, float lzE, vec2 scrP, fl
     float ledHalo = exp(-ledBox * ledBox * 3.2) * (1.0 - smoothstep(0.85, 1.25, ledBox));
     float ledPulse = (0.85 + 0.50 * snare + 0.25 * kick) * mix(0.88, 1.25, swap);
     vec3 cyanLED = vec3(0.05, 0.84, 1.00);
-    col += (cyanLED * ledHalo * 0.95 + mix(cyanLED, vec3(0.92, 0.98, 1.00), 0.72) * ledCore * 1.20) * ledPulse;
+    float ledDist = fogB * mix(1.0, 0.45, farB);
+    float ledShrink = mix(1.0, 1.35, farB);
+    ledCore = 1.0 - smoothstep(0.24, 0.40, ledBox * ledShrink);
+    col += (cyanLED * ledHalo * 0.95 + mix(cyanLED, vec3(0.92, 0.98, 1.00), 0.72) * ledCore * 1.20) * ledPulse * ledDist;
+    col += cyanLED * exp(-ledBox * ledBox * 0.9) * 0.10 * hazeBand;
     gapMask *= 1.0 - 0.70 * ledCore;
 
     // Sharp purple-violet pinpoint rim just outside the black centre (hole stays dark!)
